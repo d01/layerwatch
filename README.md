@@ -3,6 +3,9 @@
 An Android app for watching and controlling Bambu Lab 3D printers over your own network.
 No cloud account, no ads, no tracking: the phone talks to the printer directly.
 
+**Install:** [Get Layerwatch on Google Play](https://play.google.com/store/apps/details?id=app.layerwatch)
+(free). To build it yourself instead, see [Building](#building).
+
 <p>
   <img src="docs/screenshots/dashboard.png" width="32%" alt="Dashboard during a print">
   <img src="docs/screenshots/details.png" width="32%" alt="Print details with the 3D build view">

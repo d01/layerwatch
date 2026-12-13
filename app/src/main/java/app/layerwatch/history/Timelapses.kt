@@ -5,6 +5,7 @@ import app.layerwatch.printer.PrinterRepository
 import app.layerwatch.printer.PrinterTls
 import app.layerwatch.protocol.ftps.FtpsClient
 import app.layerwatch.protocol.ftps.RemoteFile
+import app.layerwatch.storage.Partials
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -158,9 +159,14 @@ class Timelapses(
 
     private fun download(path: String, out: File, onProgress: (Long) -> Unit) {
         cacheDir.mkdirs()
-        val part = File(out.parentFile, out.name + ".part")
-        client().use { ftp -> part.outputStream().buffered().use { ftp.retrieve(path, it, onProgress = onProgress) } }
-        Files.move(part.toPath(), out.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        // Unique per attempt: two screens can ask for the same thumbnail at once.
+        val part = File.createTempFile(out.name + ".", ".part", out.parentFile)
+        try {
+            client().use { ftp -> part.outputStream().buffered().use { ftp.retrieve(path, it, onProgress = onProgress) } }
+            Files.move(part.toPath(), out.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } finally {
+            part.delete() // doesn't resume; the failure still propagates
+        }
     }
 
     /** @throws IOException if no printer is set up (it can be forgotten mid-print). */
@@ -169,8 +175,12 @@ class Timelapses(
         return FtpsClient.connect(tls.socketFactory(cfg.serial), cfg.host, "bblp", cfg.accessCode)
     }
 
-    /** Videos are 5–20 MB; keep the few most recently watched. */
+    /**
+     * Videos are 5–20 MB; keep the few most recently watched. A video's partial file is kept so
+     * the download can resume, unless it has sat untouched for [STALE_PART_MS].
+     */
     private fun prune() {
+        Partials.deleteStale(cacheDir, STALE_PART_MS)
         cacheDir.listFiles { f -> f.name.endsWith(".mp4") }
             ?.sortedByDescending { it.lastModified() }
             ?.drop(4)
@@ -187,6 +197,7 @@ class Timelapses(
         private const val TAG = "layerwatch.timelapse"
         private const val RETRY_MS = 10_000L
         private const val SNAPSHOT_TRIES = 30
+        private const val STALE_PART_MS = 7 * 24 * 60 * 60 * 1000L
 
         /** What the printer added to [now] since [baseline]: a finished print adds exactly one file. */
         fun newFile(baseline: Set<String>, now: List<RemoteFile>): NewFile {

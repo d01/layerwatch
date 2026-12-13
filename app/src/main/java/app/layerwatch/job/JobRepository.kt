@@ -12,6 +12,7 @@ import app.layerwatch.protocol.DemoPrinter
 import app.layerwatch.protocol.PrinterStatus
 import app.layerwatch.protocol.job.JobFile
 import app.layerwatch.protocol.job.LayerSample
+import app.layerwatch.storage.Partials
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -256,13 +257,22 @@ class JobRepository(
             val file = versionFile(key.name, version)
             if (file.length() == size) return file
             dir.mkdirs()
-            val part = File(dir, "${file.name}.part")
+            // One partial per attempt: a cancelled load's download runs on until its blocking
+            // read ends, and must not write into, or delete, a newer attempt's file.
+            val part = File.createTempFile("${file.name}.", ".part", dir)
             _state.value = JobLoad.Downloading(key, 0, size)
-            part.outputStream().buffered().use { out ->
-                ftp.retrieve(path, out) { n -> _state.value = JobLoad.Downloading(key, n, size) }
+            try {
+                part.outputStream().buffered().use { out ->
+                    ftp.retrieve(path, out) { n -> _state.value = JobLoad.Downloading(key, n, size) }
+                }
+                if (part.length() != size) throw IOException("Download incomplete: ${part.length()} of $size bytes")
+                Files.move(part.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } finally {
+                // A job download never resumes (the next try starts over), so a failed one's bytes
+                // are only clutter. After the move there's nothing left to delete. The failure
+                // itself still propagates.
+                part.delete()
             }
-            if (part.length() != size) throw IOException("Download incomplete: ${part.length()} of $size bytes")
-            Files.move(part.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
             prune()
             Log.i(TAG, "downloaded $path ($size bytes)")
             return file
@@ -278,8 +288,12 @@ class JobRepository(
         return out
     }
 
-    /** Keep the most recently used job files only, and the run records and layer samples that go with them. */
+    /**
+     * Keep the most recently used job files only, and the run records and layer samples that go
+     * with them. Also drops partial downloads left behind when the app was killed mid-download.
+     */
     private fun prune() {
+        Partials.deleteStale(dir, STALE_PART_MS)
         dir.listFiles { f -> f.name.endsWith(".gcode.3mf") }
             ?.sortedByDescending { it.lastModified() }
             ?.drop(MAX_CACHED)
@@ -306,6 +320,8 @@ class JobRepository(
     private companion object {
         const val TAG = "layerwatch.job"
         const val MAX_CACHED = 12
+        /** A job file downloads in minutes; a partial this old belongs to no running download. */
+        const val STALE_PART_MS = 24 * 60 * 60 * 1000L
         val SEARCH_DIRS = listOf("/", "/cache", "/model")
     }
 }

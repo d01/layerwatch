@@ -282,10 +282,10 @@ object GcodeParser {
         private fun duration(s: String): Int? {
             var total = 0
             var any = false
-            Regex("""(\d+)\s*([dhms])""").findAll(s).forEach {
+            for (m in Regex("""(\d+)\s*([dhms])""").findAll(s)) {
                 any = true
-                val v = it.groupValues[1].toInt()
-                total += when (it.groupValues[2]) { "d" -> v * 86400; "h" -> v * 3600; "m" -> v * 60; else -> v }
+                val v = m.groupValues[1].toIntOrNull() ?: return null // absurdly long; not a slicer's
+                total += when (m.groupValues[2]) { "d" -> v * 86400; "h" -> v * 3600; "m" -> v * 60; else -> v }
             }
             return total.takeIf { any }
         }

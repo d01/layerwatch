@@ -2,11 +2,16 @@ package app.layerwatch.protocol.job
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.io.StringReader
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 /**
  * Against a real job from the X1C (vent_blade, OrcaSlicer 2.4.2). Expected values were
@@ -165,6 +170,41 @@ class JobArchiveTest {
         assertEquals(listOf(1), JobArchive.plates(f))
         assertEquals(17, JobArchive.headerLayers(f, 1))
         assertEquals(null, JobArchive.headerLayers(f, 2))
+    }
+
+    /** The fixture with [entry] replaced by [content]. */
+    private fun fixtureWith(entry: String, content: String): File = File.createTempFile("job", ".3mf").apply {
+        deleteOnExit()
+        ZipFile(fixture()).use { src ->
+            ZipOutputStream(outputStream()).use { out ->
+                for (e in src.entries()) {
+                    out.putNextEntry(ZipEntry(e.name))
+                    if (e.name == entry) out.write(content.toByteArray()) else src.getInputStream(e).use { it.copyTo(out) }
+                    out.closeEntry()
+                }
+            }
+        }
+    }
+
+    /** A malformed entry fails the read with a reason the app can show, not a crash. */
+    @Test fun malformedEntriesAreJobFileErrors() {
+        val xml = assertThrows(JobFileException::class.java) {
+            JobArchive.read(fixtureWith("Metadata/slice_info.config", "<config><plate>"), withGcode = false)
+        }
+        assertEquals("The job file's slice_info.config is malformed", xml.message)
+        val json = assertThrows(JobFileException::class.java) {
+            JobArchive.read(fixtureWith("Metadata/plate_1.json", "[1, 2"), withGcode = false)
+        }
+        assertEquals("The job file's plate_1.json is malformed", json.message)
+        val notObject = assertThrows(JobFileException::class.java) {
+            JobArchive.read(fixtureWith("Metadata/project_settings.config", "[]"), withGcode = false)
+        }
+        assertEquals("The job file's project_settings.config isn't a JSON object", notObject.message)
+    }
+
+    @Test fun absurdDurationIsUnknownNotACrash() {
+        val g = GcodeParser.parse(StringReader("; total estimated time: 99999999999h 1m").buffered())
+        assertNull(g.header.totalEstimatedSec)
     }
 
     @Test fun pickMaskDecoding() = assertEquals(373, JobFile.pickObjectId(117, 1, 0))

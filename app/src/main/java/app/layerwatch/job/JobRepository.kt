@@ -6,6 +6,7 @@ import app.layerwatch.history.PrintRecord
 import app.layerwatch.printer.PrinterRepository
 import app.layerwatch.printer.PrinterTls
 import app.layerwatch.protocol.ftps.FtpsClient
+import app.layerwatch.protocol.ftps.FtpsException
 import app.layerwatch.protocol.job.JobArchive
 import app.layerwatch.protocol.DemoPrinter
 import app.layerwatch.protocol.PrinterStatus
@@ -23,6 +24,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** Which job file and plate is printing; [runId] ([PrintRun.id]) tells prints of the same file apart. */
 data class JobKey(val name: String, val plate: Int, val runId: String? = null)
@@ -236,10 +239,14 @@ class JobRepository(
             val (path, size) = SEARCH_DIRS.firstNotNullOfOrNull { d ->
                 val entries = try {
                     ftp.list(d)
-                } catch (e: IOException) {
-                    null
+                } catch (e: FtpsException) {
+                    // Not every firmware has every folder. A "no such file" reply leaves the
+                    // session usable; any other failure is a real one and ends the search.
+                    if (e.code != 450 && e.code != 550) throw e
+                    Log.i(TAG, "no $d on the printer: ${e.message}")
+                    emptyList()
                 }
-                entries?.firstOrNull { it.name == wanted }?.let { "${d.trimEnd('/')}/$wanted" to it.size }
+                entries.firstOrNull { it.name == wanted }?.let { "${d.trimEnd('/')}/$wanted" to it.size }
             } ?: run {
                 _state.value = JobLoad.Unavailable(key, "This job's file isn't on the printer's storage")
                 return null
@@ -255,7 +262,7 @@ class JobRepository(
                 ftp.retrieve(path, out) { n -> _state.value = JobLoad.Downloading(key, n, size) }
             }
             if (part.length() != size) throw IOException("Download incomplete: ${part.length()} of $size bytes")
-            part.renameTo(file)
+            Files.move(part.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
             prune()
             Log.i(TAG, "downloaded $path ($size bytes)")
             return file
@@ -282,9 +289,10 @@ class JobRepository(
         val keptBases = kept.mapTo(HashSet(), ::baseOf)
         dir.listFiles { f -> f.name.endsWith(".ref") }.orEmpty()
             .filter { ref ->
-                val targetName = if (!ref.isFile) null else try {
+                val targetName = try {
                     ref.useLines { it.firstOrNull() }
                 } catch (e: IOException) {
+                    Log.w(TAG, "unreadable run reference ${ref.name}; dropping it", e)
                     null
                 }
                 targetName == null || !keptNames.contains(targetName)

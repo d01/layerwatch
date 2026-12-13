@@ -1,5 +1,6 @@
 package app.layerwatch.protocol.job
 
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -8,9 +9,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import org.w3c.dom.Element
+import org.xml.sax.SAXException
 import java.io.File
+import java.io.IOException
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
+
+/** A job file that can't be read as the slicer wrote it: one of its entries is malformed. */
+class JobFileException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 data class SliceFilament(
     /** 1-based slot id as the slicer numbers filaments. */
@@ -128,10 +134,8 @@ object JobArchive {
         JobFile(
             plate = plate,
             slice = bytes("Metadata/slice_info.config")?.let { parseSliceInfo(it, plate) },
-            plateInfo = bytes("Metadata/plate_$plate.json")?.let(::parsePlate),
-            settings = bytes("Metadata/project_settings.config")?.let {
-                runCatching { SlicerSettings(json.parseToJsonElement(it.decodeToString()) as JsonObject) }.getOrNull()
-            },
+            plateInfo = bytes("Metadata/plate_$plate.json")?.let { parsePlate(it, "plate_$plate.json") },
+            settings = bytes("Metadata/project_settings.config")?.let { SlicerSettings(jsonObject(it, "project_settings.config")) },
             plateImage = bytes("Metadata/plate_$plate.png"),
             topImage = bytes("Metadata/top_$plate.png"),
             pickImage = bytes("Metadata/pick_$plate.png"),
@@ -163,8 +167,12 @@ object JobArchive {
     private val PLATE_GCODE = Regex("""Metadata/plate_(\d+)\.gcode""")
     private const val HEADER_LINES = 400
 
-    internal fun parseSliceInfo(bytes: ByteArray, plate: Int): SliceInfo? = runCatching {
-        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(bytes.inputStream())
+    internal fun parseSliceInfo(bytes: ByteArray, plate: Int): SliceInfo? {
+        val doc = try {
+            DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(bytes.inputStream())
+        } catch (e: SAXException) {
+            throw JobFileException("The job file's slice_info.config is malformed", e)
+        }
         val headers = doc.getElementsByTagName("header_item").elements()
             .associate { it.getAttribute("key") to it.getAttribute("value") }
         val plates = doc.getElementsByTagName("plate").elements()
@@ -172,7 +180,7 @@ object JobArchive {
         val m = meta(p)
         val slicer = headers["OrcaSlicer-Version"]?.let { "OrcaSlicer $it" }
             ?: headers["X-BBL-Client-Version"]?.let { "Bambu Studio $it" }
-        SliceInfo(
+        return SliceInfo(
             slicer = slicer,
             predictionSec = m["prediction"]?.toIntOrNull(),
             weightG = m["weight"]?.toDoubleOrNull(),
@@ -201,11 +209,11 @@ object JobArchive {
             },
             labelObjects = m["label_object_enabled"]?.let { it == "true" },
         )
-    }.getOrNull()
+    }
 
-    internal fun parsePlate(bytes: ByteArray): PlateInfo? = runCatching {
-        val o = json.parseToJsonElement(bytes.decodeToString()) as JsonObject
-        PlateInfo(
+    internal fun parsePlate(bytes: ByteArray, entry: String): PlateInfo {
+        val o = jsonObject(bytes, entry)
+        return PlateInfo(
             bedType = (o["bed_type"] as? JsonPrimitive)?.content,
             objects = (o["bbox_objects"] as? JsonArray).orEmpty().mapNotNull { e ->
                 val obj = e as? JsonObject ?: return@mapNotNull null
@@ -217,7 +225,16 @@ object JobArchive {
                 )
             },
         )
-    }.getOrNull()
+    }
+
+    private fun jsonObject(bytes: ByteArray, entry: String): JsonObject {
+        val parsed = try {
+            json.parseToJsonElement(bytes.decodeToString())
+        } catch (e: SerializationException) {
+            throw JobFileException("The job file's $entry is malformed", e)
+        }
+        return parsed as? JsonObject ?: throw JobFileException("The job file's $entry isn't a JSON object")
+    }
 
     /** Friendly text for slicer warning codes we know; otherwise the code, humanized. */
     fun warningText(code: String): String = when (code) {

@@ -42,6 +42,13 @@ class LayerwatchApp : Application() {
         // The one place reports become runs, in order.
         appScope.launch { printer.status.collect { s -> if (s != null) runs.observe(s, System.currentTimeMillis()) } }
         jobs // start following the running job's file
+        // Drop timelapse start lists that no running print needs. Done as the process starts,
+        // long before the monitor could reach a print's end and be waiting on one.
+        appScope.launch(Dispatchers.IO) {
+            timelapses.dropStaleBeforeLists(
+                inProgress = history.records.value.filter { it.outcome == Outcome.InProgress }.mapTo(HashSet()) { it.key },
+            )
+        }
         // Close history entries whose print ended while nothing was watching.
         appScope.launch {
             runs.current.collect { run ->

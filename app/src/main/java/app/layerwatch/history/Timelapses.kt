@@ -58,7 +58,18 @@ class Timelapses(
         _downloads.value = _downloads.value + (name to d)
     }
 
-    private fun beforeFile(key: String) = File(historyDir, "timelapse-before-" + PrintHistory.fileSafe(key, 60))
+    private fun beforeFile(key: String) = File(historyDir, beforeName(key))
+
+    /**
+     * Deletes the start lists of prints not in progress. Run at startup, before the monitor
+     * can be waiting on one: [awaitNew] deletes its own, so these are from prints that ended
+     * while nothing was watching, or from waits the process didn't outlive.
+     */
+    fun dropStaleBeforeLists(inProgress: Set<String>) {
+        historyDir.listFiles { f -> isStaleBeforeList(f.name, inProgress) }.orEmpty().forEach { f ->
+            if (f.delete()) Log.i(TAG, "dropped ${f.name}") else Log.w(TAG, "couldn't delete ${f.name}")
+        }
+    }
 
     /**
      * Record the timelapse files that exist as [key] starts. Idempotent. Retries while the
@@ -84,16 +95,22 @@ class Timelapses(
      */
     suspend fun awaitNew(key: String): String? = withContext(Dispatchers.IO) {
         if (printer.config.value?.isDemo == true) return@withContext null
-        // Without the start list, a list taken now does: the file isn't written yet.
-        val baseline = beforeFile(key).takeIf { it.exists() }?.readLines()?.filter { it.isNotEmpty() }?.toSet()
-            ?: retrying("listing timelapses as $key ends") { list() }.map { it.name }.toSet()
-        var added: NewFile = NewFile.None
-        while (added == NewFile.None) {
-            delay(RETRY_MS)
-            added = newFile(baseline, retrying("looking for $key's timelapse") { list() })
+        val before = beforeFile(key)
+        try {
+            // Without the start list, a list taken now does: the file isn't written yet.
+            val baseline = before.takeIf { it.exists() }?.readLines()?.filter { it.isNotEmpty() }?.toSet()
+                ?: retrying("listing timelapses as $key ends") { list() }.map { it.name }.toSet()
+            var added: NewFile = NewFile.None
+            while (added == NewFile.None) {
+                delay(RETRY_MS)
+                added = newFile(baseline, retrying("looking for $key's timelapse") { list() })
+            }
+            (added as? NewFile.One)?.name
+                .also { Log.i(TAG, if (it != null) "timelapse of $key is $it" else "several new timelapses since $key started; not linking") }
+        } finally {
+            // Found, timed out, or given up for the next print: the list has served its purpose.
+            before.delete()
         }
-        (added as? NewFile.One)?.name
-            .also { Log.i(TAG, if (it != null) "timelapse of $key is $it" else "several new timelapses since $key started; not linking") }
     }
 
     /** [name] on the printer now, with its size; null if it's been deleted there. */
@@ -198,6 +215,15 @@ class Timelapses(
         private const val RETRY_MS = 10_000L
         private const val SNAPSHOT_TRIES = 30
         private const val STALE_PART_MS = 7 * 24 * 60 * 60 * 1000L
+
+        private const val BEFORE_PREFIX = "timelapse-before-"
+
+        /** The file in the history folder listing the timelapses that existed as [key] started. */
+        fun beforeName(key: String) = BEFORE_PREFIX + PrintHistory.fileSafe(key, 60)
+
+        /** Whether [name] is a start list (or its unfinished temp file) of a print not in [inProgress]. */
+        fun isStaleBeforeList(name: String, inProgress: Set<String>): Boolean =
+            name.startsWith(BEFORE_PREFIX) && inProgress.none { name == beforeName(it) }
 
         /** What the printer added to [now] since [baseline]: a finished print adds exactly one file. */
         fun newFile(baseline: Set<String>, now: List<RemoteFile>): NewFile {

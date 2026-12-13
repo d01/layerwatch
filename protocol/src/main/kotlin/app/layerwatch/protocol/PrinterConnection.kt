@@ -18,6 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicLong
+import java.util.logging.Logger
 import javax.net.SocketFactory
 import kotlin.coroutines.coroutineContext
 import kotlin.random.Random
@@ -93,7 +94,7 @@ class PrinterConnection(
     override fun stop() {
         job?.cancel()
         job = null
-        session?.close()
+        session?.let(::closeInBackground)
         _link.value = LinkState.Stopped
     }
 
@@ -106,7 +107,15 @@ class PrinterConnection(
     override fun reconnectNow() {
         val current = session
         kick.trySend(Unit)
-        current?.close()
+        current?.let(::closeInBackground)
+    }
+
+    /**
+     * Closes [s] so its blocked read fails and the supervisor moves on. On a thread of its
+     * own: callers may be on the main thread, and closing TLS writes to the network.
+     */
+    private fun closeInBackground(s: MqttSession) {
+        Thread(s::close, "mqtt-close").start()
     }
 
     /** Ask the printer for a full state dump. */
@@ -123,14 +132,19 @@ class PrinterConnection(
 
     private fun nextSequence() = sequence.getAndIncrement()
 
-    /** Publishes a raw command to the printer. Returns false if not currently online. */
+    /**
+     * Publishes a raw command to the printer. Returns false if it couldn't be sent: offline,
+     * or the session broke while sending, in which case it's dropped so the supervisor
+     * reconnects now rather than at its next ping.
+     */
     fun send(json: String): Boolean {
         val s = session ?: return false
         return try {
             s.publish(requestTopic, json.toByteArray())
             true
         } catch (e: IOException) {
-            closeSession()
+            log.info("command not sent, dropping the session: ${e.message}")
+            s.close()
             false
         }
     }
@@ -150,22 +164,25 @@ class PrinterConnection(
                         readTimeoutMs = timing.pingIntervalMs,
                     )
                 }
-                session = s
-                s.subscribe(reportTopic)
-                requestFullStatus()
-                _link.value = LinkState.Online(clock())
-                runInterruptible { readLoop(s) { attempt = 0 } }
+                s.use {
+                    session = s
+                    try {
+                        s.subscribe(reportTopic)
+                        requestFullStatus()
+                        _link.value = LinkState.Online(clock())
+                        runInterruptible { readLoop(s) { attempt = 0 } }
+                    } finally {
+                        session = null
+                    }
+                }
                 reason = "Connection ended"
             } catch (e: MqttAuthException) {
                 _link.value = LinkState.AuthFailed(e.message ?: "Access code rejected")
-                closeSession()
                 kick.receive() // wait for reconnectNow(), e.g. after the user fixes the code
                 attempt = 0
                 continue
             } catch (e: IOException) {
                 reason = e.message ?: e.javaClass.simpleName
-            } finally {
-                closeSession()
             }
 
             val delayMs = backoff(attempt++)
@@ -207,14 +224,13 @@ class PrinterConnection(
         }
     }
 
-    private fun closeSession() {
-        session?.close()
-        session = null
-    }
-
     private fun backoff(attempt: Int): Long {
         val exp = timing.backoffBaseMs shl attempt.coerceAtMost(10)
         val capped = exp.coerceAtMost(timing.backoffMaxMs)
         return capped / 2 + Random.nextLong(capped / 2 + 1) // "equal jitter"
+    }
+
+    private companion object {
+        val log: Logger = Logger.getLogger("layerwatch.mqtt")
     }
 }

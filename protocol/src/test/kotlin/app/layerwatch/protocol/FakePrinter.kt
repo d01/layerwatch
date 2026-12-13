@@ -2,9 +2,11 @@ package app.layerwatch.protocol
 
 import java.io.DataInputStream
 import java.io.EOFException
+import java.io.IOException
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -26,25 +28,49 @@ class FakePrinter(
     val pushalls = AtomicInteger()
     val pings = AtomicInteger()
     val requests = CopyOnWriteArrayList<String>()
+    /** Sessions that ended in an I/O error: the client hung up, or [dropClients] cut it off. */
+    val hangups = AtomicInteger()
     @Volatile var silent = false
     private val clients = CopyOnWriteArrayList<Socket>()
+    /** Anything else that broke one of the fake's threads; [close] rethrows the first, failing the test. */
+    private val failures = CopyOnWriteArrayList<Throwable>()
 
     init {
-        thread(isDaemon = true, name = "fake-printer") {
-            while (!server.isClosed) {
-                val c = runCatching { server.accept() }.getOrNull() ?: break
+        worker("fake-printer") {
+            while (true) {
+                val c = try {
+                    server.accept()
+                } catch (e: SocketException) {
+                    if (server.isClosed) break // close() stops the server
+                    throw e
+                }
                 clients += c
-                thread(isDaemon = true) { runCatching { serve(c) } ; runCatching { c.close() } }
+                worker("fake-printer-session") {
+                    try {
+                        c.use(::serve)
+                    } catch (e: IOException) {
+                        hangups.incrementAndGet()
+                    }
+                }
             }
         }
     }
 
     /** Abruptly drops every connected client (printer reboot, WiFi blip). */
-    fun dropClients() = clients.forEach { runCatching { it.close() } }.also { clients.clear() }
+    fun dropClients() = clients.forEach { it.close() }.also { clients.clear() }
 
     override fun close() {
         dropClients()
         server.close()
+        failures.firstOrNull()?.let { throw AssertionError("FakePrinter failed", it) }
+    }
+
+    private fun worker(name: String, body: () -> Unit) = thread(isDaemon = true, name = name) {
+        try {
+            body()
+        } catch (e: Throwable) { // exception-policy: worker-boundary (surfaced by close())
+            failures += e
+        }
     }
 
     private fun serve(socket: Socket) {
@@ -81,8 +107,15 @@ class FakePrinter(
     }
 
     fun publishToAll(report: String) = clients.forEach { c ->
-        runCatching { c.getOutputStream().publish("device/$serial/report", report) }
+        try {
+            c.getOutputStream().publish("device/$serial/report", report)
+        } catch (e: IOException) {
+            hangups.incrementAndGet() // that client is gone; the others still get it
+        }
     }
+
+    /** Sends a raw packet to every client, e.g. a malformed one. */
+    fun sendToAll(header: Int, body: ByteArray) = clients.forEach { c -> c.getOutputStream().packet(header, body) }
 
     private fun OutputStream.publish(topic: String, payload: String) {
         val t = topic.toByteArray()

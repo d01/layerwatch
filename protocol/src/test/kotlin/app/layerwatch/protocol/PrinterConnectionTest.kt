@@ -59,6 +59,24 @@ class PrinterConnectionTest {
         c.stop()
     }
 
+    /** A malformed packet or report from the printer drops the session like a dead link, not the app. */
+    @Test fun malformedInputReconnectsWithAReason() = runBlocking {
+        val c = connection()
+        c.start()
+        withTimeout(5_000) { c.status.first { it != null } }
+        printer.sendToAll(0x30, byteArrayOf(0, 50, 'x'.code.toByte())) // PUBLISH claiming a 50-byte topic
+        val waiting = withTimeout(5_000) { c.link.first { it is LinkState.Waiting } } as LinkState.Waiting
+        assertTrue(waiting.reason, waiting.reason.startsWith("Malformed PUBLISH"))
+        withTimeout(5_000) { c.link.first { it is LinkState.Online } }
+
+        printer.publishToAll("not json")
+        val again = withTimeout(5_000) { c.link.first { it is LinkState.Waiting } } as LinkState.Waiting
+        assertEquals("Printer sent a malformed report", again.reason)
+        withTimeout(5_000) { c.link.first { it is LinkState.Online } }
+        assertEquals(JobState.Running, c.status.value!!.jobState)
+        c.stop()
+    }
+
     @Test fun reconnectsAndRefreshesAfterDrop() = runBlocking {
         val c = connection()
         c.start()

@@ -1,5 +1,6 @@
 package app.layerwatch.protocol.ftps
 
+import app.layerwatch.protocol.closeOnFailure
 import java.io.BufferedReader
 import java.io.Closeable
 import java.io.IOException
@@ -8,6 +9,7 @@ import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.logging.Logger
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -51,10 +53,14 @@ class FtpsClient private constructor(
         return text.lineSequence().mapNotNull(::parseListLine).toList()
     }
 
-    fun size(path: String): Long? = runCatching { command("SIZE $path", 213).substringAfter(' ').trim().toLong() }.getOrNull()
+    /** Size of [path] as `SIZE` reports it, or null if the server refuses (unsupported, or no such file). */
+    fun size(path: String): Long? {
+        val reply = optionalCommand("SIZE $path", 213) ?: return null
+        return reply.substringAfter(' ').trim().toLongOrNull() ?: throw FtpsException(213, "Bad SIZE reply: $reply")
+    }
 
-    /** Last-modified time as `MDTM` reports it (`YYYYMMDDhhmmss`, UTC), or null if unsupported. */
-    fun modified(path: String): String? = runCatching { command("MDTM $path", 213).trim().takeIf { it.isNotEmpty() } }.getOrNull()
+    /** Last-modified time as `MDTM` reports it (`YYYYMMDDhhmmss`, UTC), or null if the server refuses. */
+    fun modified(path: String): String? = optionalCommand("MDTM $path", 213)?.trim()?.takeIf { it.isNotEmpty() }
 
     /**
      * Streams [path] into [out]; returns bytes copied. [onProgress] gets running totals
@@ -74,9 +80,17 @@ class FtpsClient private constructor(
             total
         }
 
+    /**
+     * Says QUIT and closes the connection. A connection is often closed because it broke,
+     * so failing to say goodbye is logged rather than thrown; the socket is closed either way.
+     */
     override fun close() {
-        runCatching { send("QUIT") }
-        runCatching { control.close() }
+        if (control.isClosed) return
+        try {
+            control.use { send("QUIT") }
+        } catch (e: IOException) {
+            log.info("FTP connection closed uncleanly: ${e.message}")
+        }
     }
 
     private fun <T> dataCommand(cmd: String, restAt: Long = 0, consume: (InputStream) -> T): T {
@@ -90,26 +104,23 @@ class FtpsClient private constructor(
         trace("data: connected")
         // Session reuse: present the *control* endpoint so the TLS cache resumes it.
         val data = socketFactory.createSocket(raw, host, port, true) as SSLSocket
-        try {
+        val result = data.use {
             send(cmd)
             expect(reply(), 125, 150)
             trace("data: 150 received, handshaking")
             data.startHandshake()
             trace("data: handshake done, resumed=${data.session.id.contentEquals(control.session.id)}")
-            val result = data.getInputStream().use(consume)
-            trace("data: transfer done")
-            data.close()
-            expect(reply(), 226, 250)
-            return result
-        } catch (e: Exception) {
-            runCatching { data.close() }
-            throw e
+            data.getInputStream().use(consume)
         }
+        trace("data: transfer done")
+        expect(reply(), 226, 250)
+        return result
     }
 
     private fun passive(): Pair<String, Int> {
         val r = command("PASV", 227)
-        val nums = Regex("""(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)""").find(r)?.groupValues?.drop(1)?.map(String::toInt)
+        val nums = Regex("""(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)""").find(r)?.groupValues?.drop(1)
+            ?.map { n -> n.toIntOrNull()?.takeIf { it in 0..255 } ?: throw FtpsException(227, "Unparseable PASV reply: $r") }
             ?: throw FtpsException(227, "Unparseable PASV reply: $r")
         // Use the control host: the printer may advertise an address that isn't reachable
         // from the phone (e.g. across a VPN or NAT).
@@ -121,6 +132,18 @@ class FtpsClient private constructor(
         val (code, text) = reply()
         if (ok.isNotEmpty() && code !in ok) throw FtpsException(code, "$cmd -> $code $text")
         return text
+    }
+
+    /**
+     * [command] for one the server may not implement: null on a permanent refusal (5xx),
+     * which leaves the session usable. Any other failure is thrown.
+     */
+    private fun optionalCommand(cmd: String, vararg ok: Int): String? = try {
+        command(cmd, *ok)
+    } catch (e: FtpsException) {
+        if (e.code !in 500..599) throw e
+        log.info("refused: ${e.message}")
+        null
     }
 
     private fun send(cmd: String) {
@@ -146,6 +169,8 @@ class FtpsClient private constructor(
     }
 
     companion object {
+        private val log = Logger.getLogger("layerwatch.ftps")
+
         fun connect(
             socketFactory: SSLSocketFactory,
             host: String,
@@ -163,8 +188,7 @@ class FtpsClient private constructor(
             val control = socketFactory.createSocket(raw, host, port, true) as SSLSocket
             control.startHandshake()
             trace("control: TLS up (${control.session.protocol})")
-            val client = FtpsClient(socketFactory, host, port, timeoutMs, control, trace)
-            try {
+            return FtpsClient(socketFactory, host, port, timeoutMs, control, trace).closeOnFailure { client ->
                 client.expect(client.reply(), 220)
                 client.command("USER $username", 331)
                 client.command("PASS $password", 230)
@@ -172,11 +196,8 @@ class FtpsClient private constructor(
                 client.command("PROT P", 200)
                 client.command("TYPE I", 200)
                 trace("control: logged in")
-            } catch (e: Exception) {
-                client.close()
-                throw e
+                client
             }
-            return client
         }
 
         /** Parses a Unix-style `ls -l` line; null for anything else. */

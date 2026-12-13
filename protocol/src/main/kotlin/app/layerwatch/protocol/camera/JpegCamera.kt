@@ -1,5 +1,6 @@
 package app.layerwatch.protocol.camera
 
+import app.layerwatch.protocol.closeOnFailure
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.EOFException
@@ -8,6 +9,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.logging.Logger
 import javax.net.SocketFactory
 
 /**
@@ -39,9 +41,20 @@ class JpegCameraStream private constructor(private val socket: Socket) : Closeab
         return jpeg
     }
 
-    override fun close() = socket.close()
+    /**
+     * Closes the stream. It's often closed because it broke or another viewer took over, so
+     * a failure to close TLS cleanly is logged rather than thrown; the socket closes either way.
+     */
+    override fun close() {
+        try {
+            socket.close()
+        } catch (e: IOException) {
+            log.info("camera stream closed uncleanly: ${e.message}")
+        }
+    }
 
     companion object {
+        private val log = Logger.getLogger("layerwatch.jpegcam")
         const val PORT = 6000
         private const val HEADER = 16
         private const val MIN_FRAME = 4
@@ -60,17 +73,14 @@ class JpegCameraStream private constructor(private val socket: Socket) : Closeab
             username: String = "bblp",
         ): JpegCameraStream {
             val socket = socketFactory.createSocket()
-            try {
+            return socket.closeOnFailure {
                 socket.soTimeout = timeoutMs
                 socket.connect(InetSocketAddress(host, port), timeoutMs)
                 socket.getOutputStream().apply {
                     write(authPacket(username, accessCode))
                     flush()
                 }
-                return JpegCameraStream(socket)
-            } catch (e: Exception) {
-                socket.close()
-                throw e
+                JpegCameraStream(socket)
             }
         }
 

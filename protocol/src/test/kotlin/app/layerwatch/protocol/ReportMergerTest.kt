@@ -5,6 +5,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -27,11 +28,18 @@ class ReportMergerTest {
         assertEquals("[]", m.state["hms"].toString())
     }
 
-    @Test fun ignoresCommandRepliesAndGarbage() {
+    @Test fun ignoresCommandReplies() {
         val m = ReportMerger()
         assertFalse(m.apply("""{"print":{"command":"gcode_line","result":"SUCCESS"}}"""))
         assertFalse(m.apply("""{"info":{"command":"get_version"}}"""))
-        assertFalse(m.apply("not json"))
+        assertTrue(m.state.isEmpty())
+    }
+
+    /** The printer only sends JSON objects; anything else is a broken session, not a report to skip. */
+    @Test fun rejectsGarbage() {
+        val m = ReportMerger()
+        assertThrows(MalformedReportException::class.java) { m.apply("not json") }
+        assertThrows(MalformedReportException::class.java) { m.apply("""[{"print":{}}]""") }
         assertTrue(m.state.isEmpty())
     }
 

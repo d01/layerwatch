@@ -47,18 +47,7 @@ class JpegCameraFeed(private val tls: PrinterTls, private val config: PrinterCon
         scope = null
         // Unblocks a pending read. Closing a TLS socket writes close_notify, which is network
         // I/O, and stop() is called from the main thread (the panel's lifecycle effect).
-        stream?.let { cam ->
-            Thread(
-                {
-                    try {
-                        cam.close()
-                    } catch (e: IOException) {
-                        Log.d(TAG, "camera close: ${e.message}")
-                    }
-                },
-                "jpegcam-close",
-            ).start()
-        }
+        stream?.let { cam -> Thread(cam::close, "jpegcam-close").start() }
         _state.update { it.copy(status = CameraState.Status.Stopped) }
     }
 

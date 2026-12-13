@@ -1,5 +1,6 @@
 package app.layerwatch.protocol.mqtt
 
+import app.layerwatch.protocol.closeOnFailure
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -9,6 +10,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.logging.Logger
 import javax.net.SocketFactory
 import javax.net.ssl.SSLSocket
 
@@ -73,23 +75,39 @@ class MqttSession private constructor(private val socket: Socket) : Closeable {
         return when (header ushr 4) {
             2 -> MqttPacket.ConnAck(body.getOrElse(1) { 0 }.toInt() and 0xFF)
             3 -> parsePublish(header, body)
-            9 -> MqttPacket.SubAck(
-                packetId = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF),
-                granted = body.drop(2).map { it.toInt() and 0xFF },
-            )
+            9 -> {
+                if (body.size < 2) throw MqttException("Malformed SUBACK (${body.size} bytes)")
+                MqttPacket.SubAck(
+                    packetId = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF),
+                    granted = body.drop(2).map { it.toInt() and 0xFF },
+                )
+            }
             13 -> MqttPacket.PingResp
             else -> MqttPacket.Other(header ushr 4)
         }
     }
 
+    /**
+     * Sends DISCONNECT and closes the socket. Sessions are closed because they're dead as
+     * often as not, so failing to say goodbye is logged rather than thrown; the socket is
+     * closed either way.
+     */
     override fun close() {
-        runCatching { send(0xE0, ByteArray(0)) }
-        runCatching { socket.close() }
+        if (socket.isClosed) return
+        try {
+            socket.use { send(0xE0, ByteArray(0)) }
+        } catch (e: IOException) {
+            log.info("MQTT connection closed uncleanly: ${e.message}")
+        }
     }
 
     private fun parsePublish(header: Int, body: ByteArray): MqttPacket.Publish {
         val qos = (header ushr 1) and 0x3
+        if (body.size < 2) throw MqttException("Malformed PUBLISH (${body.size} bytes)")
         val topicLen = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF)
+        if (2 + topicLen + (if (qos > 0) 2 else 0) > body.size) {
+            throw MqttException("Malformed PUBLISH (topic of $topicLen bytes in ${body.size})")
+        }
         val topic = String(body, 2, topicLen, Charsets.UTF_8)
         var offset = 2 + topicLen
         if (qos > 0) {
@@ -128,6 +146,8 @@ class MqttSession private constructor(private val socket: Socket) : Closeable {
     }
 
     companion object {
+        private val log = Logger.getLogger("layerwatch.mqtt")
+
         /**
          * Opens the socket, sends CONNECT and waits for CONNACK.
          * @throws MqttAuthException if the printer rejects the access code.
@@ -144,7 +164,7 @@ class MqttSession private constructor(private val socket: Socket) : Closeable {
             readTimeoutMs: Int,
         ): MqttSession {
             val socket = socketFactory.createSocket()
-            try {
+            return socket.closeOnFailure {
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
                 socket.soTimeout = connectTimeoutMs
@@ -161,10 +181,7 @@ class MqttSession private constructor(private val socket: Socket) : Closeable {
                     else -> throw MqttException("Expected CONNACK, got $ack")
                 }
                 socket.soTimeout = readTimeoutMs
-                return session
-            } catch (e: Exception) {
-                runCatching { socket.close() }
-                throw e
+                session
             }
         }
 

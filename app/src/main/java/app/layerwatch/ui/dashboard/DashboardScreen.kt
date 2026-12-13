@@ -19,10 +19,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -305,6 +307,14 @@ private fun Header(d: Dash, showMenu: Boolean = true) {
 @Composable
 private fun MoreMenu(d: Dash) {
     var open by rememberSaveable { mutableStateOf(false) }
+    var confirmForget by rememberSaveable { mutableStateOf(false) }
+    if (confirmForget) {
+        ForgetDialog(
+            printerModelName(d.config.serial),
+            onForget = { confirmForget = false; d.onForget() },
+            onDismiss = { confirmForget = false },
+        )
+    }
     Box {
         Box(
             Modifier.size(44.dp).clip(CircleShape).background(Palette.card)
@@ -325,7 +335,8 @@ private fun MoreMenu(d: Dash) {
                 onClick = { open = false; d.vm.setKeepScreenOn(!screenOn) },
             )
             if (!d.config.isDemo) DropdownMenuItem(text = { Text("Change access code") }, onClick = { open = false; d.onUpdateCode() })
-            DropdownMenuItem(text = { Text(if (d.config.isDemo) "Leave demo" else "Forget printer") }, onClick = { open = false; d.onForget() })
+            if (d.config.isDemo) DropdownMenuItem(text = { Text("Leave demo") }, onClick = { open = false; d.onForget() })
+            else DropdownMenuItem(text = { Text("Forget printer") }, onClick = { open = false; confirmForget = true })
             HorizontalDivider(color = Palette.outline)
             DropdownMenuItem(text = { Text("Help") }, onClick = { open = false; Links.open(context, Links.HELP) })
             DropdownMenuItem(text = { Text("Report a problem") }, onClick = { open = false; Links.open(context, Links.NEW_ISSUE) })
@@ -333,6 +344,26 @@ private fun MoreMenu(d: Dash) {
             DropdownMenuItem(text = { Text("Open source on GitHub") }, onClick = { open = false; Links.open(context, Links.SOURCE) })
         }
     }
+}
+
+/** Forgetting erases what setup took to find the printer, so it's confirmed first. */
+@Composable
+private fun ForgetDialog(model: String, onForget: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Forget $model?") },
+        text = {
+            Text(
+                "Its address, serial number and access code will be removed from this phone. " +
+                    "To connect again, you'll need its IP address and access code. Print history stays on this phone.",
+            )
+        },
+        confirmButton = { TextButton(onClick = onForget) { Text("Forget", color = Palette.danger) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Palette.text) } },
+        containerColor = Palette.cardRaised,
+        titleContentColor = Palette.text,
+        textContentColor = Palette.muted,
+    )
 }
 
 @Composable

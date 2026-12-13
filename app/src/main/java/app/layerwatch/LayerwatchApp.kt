@@ -17,6 +17,8 @@ import kotlinx.coroutines.SupervisorJob
 import app.layerwatch.widget.WidgetState
 import app.layerwatch.widget.WidgetStore
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -57,12 +59,30 @@ class LayerwatchApp : Application() {
             }
         }
         // Mirror printer state to the home-screen widget whenever reports flow (app open
-        // or monitor running). WidgetStore skips writes the widget wouldn't show.
+        // or monitor running). WidgetStore skips writes the widget wouldn't show. With no
+        // printer (forgotten, or never set up) the widget is emptied: here, in the same
+        // ordered stream, so no late report of the forgotten printer can write it back.
         appScope.launch {
             // The run too: a new print's first reports can come before the tracker names it.
-            combine(printer.config, printer.status, printer.lastReportAtMs, runs.current) { cfg, s, at, run ->
-                if (cfg != null && s != null && at != null) WidgetState.from(cfg.serial, s, at, run) else null
-            }.collect { state -> if (state != null) WidgetStore.push(this@LayerwatchApp, state) }
+            combine(printer.configLoad, printer.status, printer.lastReportAtMs, runs.current) { load, s, at, run ->
+                val cfg = load?.config
+                when {
+                    load == null -> null // not read yet
+                    cfg == null -> WidgetUpdate.Clear
+                    s != null && at != null -> WidgetUpdate.Show(WidgetState.from(cfg.serial, s, at, run))
+                    else -> null
+                }
+            }.filterNotNull().distinctUntilChanged().collect { u ->
+                when (u) {
+                    WidgetUpdate.Clear -> WidgetStore.clear(this@LayerwatchApp)
+                    is WidgetUpdate.Show -> WidgetStore.push(this@LayerwatchApp, u.state)
+                }
+            }
         }
     }
+}
+
+private sealed interface WidgetUpdate {
+    data object Clear : WidgetUpdate
+    data class Show(val state: WidgetState) : WidgetUpdate
 }

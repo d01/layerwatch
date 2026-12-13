@@ -102,6 +102,16 @@ object WidgetStore {
         refresh(context)
     }
 
+    /** Empties the widget, as when the printer is forgotten: its state and its chamber photo go. */
+    suspend fun clear(context: Context) = lock.withLock {
+        for (name in listOf("widget.json", "widget.jpg", "widget.jpg.run")) {
+            val f = File(dir(context), name)
+            if (f.exists() && !f.delete()) throw IOException("Couldn't delete ${f.path}")
+        }
+        lastWritten = null
+        refresh(context)
+    }
+
     /** The last state written; null before the first, or if the file is unreadable (the next push rewrites it). */
     fun read(context: Context): WidgetState? {
         val file = File(dir(context), "widget.json")

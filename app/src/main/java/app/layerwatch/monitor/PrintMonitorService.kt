@@ -72,6 +72,7 @@ class PrintMonitorService : Service() {
         scope.launch { watchLostContact() }
         scope.launch { updateOngoing() }
         scope.launch { stopWhenDisabled() }
+        scope.launch { stopWhenForgotten() }
         scope.launch { refreshWidgetFrame() }
         Log.i(TAG, "monitor started")
     }
@@ -256,6 +257,17 @@ class PrintMonitorService : Service() {
     private suspend fun stopWhenDisabled() {
         app.settings.watchInBackground.first { !it }
         Log.i(TAG, "background watching turned off")
+        stopSelf()
+    }
+
+    /**
+     * Forgetting the printer ends the watch. Its reports stop, so the print would never be seen
+     * to end, and with no report time the lost-contact alert never fires either: the service
+     * would run on with a stale notification. configLoad, not config: config is null until loaded.
+     */
+    private suspend fun stopWhenForgotten() {
+        repo.configLoad.first { it != null && it.config == null }
+        Log.i(TAG, "printer forgotten")
         stopSelf()
     }
 

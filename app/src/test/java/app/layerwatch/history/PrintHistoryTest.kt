@@ -31,6 +31,17 @@ class PrintHistoryTest {
         assertEquals("0300_400C", h.records.value.single().printError)
     }
 
+    /** Leaving the demo removes its simulated prints, and only those, whatever their key. */
+    @Test fun deleteDemoRemovesDemoPrintsOnly() = runBlocking {
+        val h = PrintHistory(tmp.root)
+        h.begin("task-demo-1700000000000", "bleed_rest", 120, 1) // from before runs existed
+        h.begin("run-2", "bleed_rest", 120, 2) // a real print of a job with the demo's name
+        h.begin("run-3", "bleed_rest", 120, 3, demo = true)
+        assertTrue(PrintHistory(tmp.root).records.value.first { it.key == "run-3" }.demo) // survives reload
+        h.deleteDemo()
+        assertEquals(listOf("run-2"), h.records.value.map { it.key })
+    }
+
     @Test fun survivesReload() = runBlocking {
         PrintHistory(tmp.root).apply {
             begin("a", "first", 10, 1)

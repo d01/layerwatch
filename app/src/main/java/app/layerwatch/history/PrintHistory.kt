@@ -36,6 +36,8 @@ data class PrintRecord(
     val snapshotFile: String?,
     /** This print's timelapse in the printer's /timelapse, seen being written as it ended. */
     val timelapse: String? = null,
+    /** A simulated print of the demo printer, removed when the user leaves the demo. */
+    val demo: Boolean = false,
 ) {
     internal fun toJson() = buildJsonObject {
         put("key", key)
@@ -47,6 +49,7 @@ data class PrintRecord(
         totalLayers?.let { put("layers", it) }
         snapshotFile?.let { put("snapshot", it) }
         timelapse?.let { put("timelapse", it) }
+        if (demo) put("demo", true)
     }
 
     companion object {
@@ -63,6 +66,7 @@ data class PrintRecord(
                 totalLayers = long("layers")?.toInt(),
                 snapshotFile = str("snapshot"),
                 timelapse = str("timelapse"),
+                demo = str("demo") == "true",
             )
         }
     }
@@ -80,9 +84,9 @@ class PrintHistory(private val dir: File) {
     val records: StateFlow<List<PrintRecord>> = _records.asStateFlow()
 
     /** Start (or resume) the record for a print seen running. Idempotent per key. */
-    suspend fun begin(key: String, jobName: String?, totalLayers: Int?, nowMs: Long) = edit { list ->
+    suspend fun begin(key: String, jobName: String?, totalLayers: Int?, nowMs: Long, demo: Boolean = false) = edit { list ->
         if (list.any { it.key == key }) list
-        else listOf(PrintRecord(key, jobName, nowMs, null, Outcome.InProgress, null, totalLayers, null)) + list
+        else listOf(PrintRecord(key, jobName, nowMs, null, Outcome.InProgress, null, totalLayers, null, demo = demo)) + list
     }
 
     suspend fun finish(key: String, outcome: Outcome, printError: String?, nowMs: Long) = edit { list ->
@@ -122,6 +126,13 @@ class PrintHistory(private val dir: File) {
         list.filter(predicate).forEach { snapshot(it)?.delete() }
         list.filterNot(predicate)
     }
+
+    /**
+     * Removes the demo printer's simulated prints. Those from before runs existed are keyed by
+     * the demo's task id; later ones are marked [PrintRecord.demo]. Not by job name: a real
+     * printer can print a job of the same name.
+     */
+    suspend fun deleteDemo() = deleteWhere { it.demo || it.key.startsWith("task-demo-") }
 
     suspend fun delete(key: String) = edit { list ->
         list.firstOrNull { it.key == key }?.let { snapshot(it)?.delete() }

@@ -103,7 +103,7 @@ class PrintMonitorService : Service() {
                 val run = withTimeoutOrNull(RUN_WAIT_MS) { app.runs.current.first { it != null && it.isActive && it.matches(s) } }
                 if (run != null) {
                     key = run.id
-                    history.begin(run.id, s.jobName, s.totalLayers, System.currentTimeMillis())
+                    history.begin(run.id, s.jobName, s.totalLayers, System.currentTimeMillis(), demo = repo.config.value?.isDemo == true)
                     // Note which timelapses already exist, so the one this print adds can be found.
                     scope.launch {
                         try {

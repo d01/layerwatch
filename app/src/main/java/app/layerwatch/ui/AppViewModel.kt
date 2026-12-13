@@ -106,7 +106,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun forgetPrinter() {
         viewModelScope.launch {
             // Leaving the demo also drops its simulated prints from history.
-            if (graph.printer.config.value?.isDemo == true) graph.history.deleteWhere { it.key.startsWith("task-demo-") }
+            if (graph.printer.config.value?.isDemo == true) graph.history.deleteDemo()
             store.clear()
         }
     }

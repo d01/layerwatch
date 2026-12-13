@@ -70,6 +70,25 @@ class PrinterConnectionTest {
         assertEquals(LinkState.Stopped, c.link.value)
     }
 
+    /**
+     * start() from several threads at once runs one supervisor. Two would open two sessions with
+     * the same client id, and the printer would keep dropping one for the other.
+     */
+    @Test fun concurrentStartsOpenOneSession() = runBlocking {
+        repeat(20) { round ->
+            val before = printer.connects.get()
+            val c = connection()
+            val go = java.util.concurrent.CountDownLatch(1)
+            val starters = List(8) { kotlin.concurrent.thread { go.await(); c.start() } }
+            go.countDown()
+            starters.forEach { it.join() }
+            withTimeout(5_000) { c.link.first { it is LinkState.Online } }
+            Thread.sleep(100) // time for a second supervisor's handshake, if there were one
+            assertEquals("round $round", 1, printer.connects.get() - before)
+            c.stop()
+        }
+    }
+
     /** A printing printer reports every second; the client must still ping, or the broker drops it. */
     @Test fun pingsEvenWhileReportsKeepArriving() = runBlocking {
         val c = connection()

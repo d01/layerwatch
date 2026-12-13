@@ -55,6 +55,8 @@ class DemoPrinter(
     /** Unique per simulated print, so history never mistakes a new demo run for an old one. */
     private var taskId = newTaskId()
 
+    /** Synchronized like [stop]: two callers racing past the check would run two simulations. */
+    @Synchronized
     override fun start() {
         if (job?.isActive == true) return
         _link.value = LinkState.Online(clock())
@@ -71,6 +73,7 @@ class DemoPrinter(
         }
     }
 
+    @Synchronized
     override fun stop() {
         job?.cancel()
         job = null

@@ -85,11 +85,19 @@ class PrinterConnection(
 
     @Volatile private var session: MqttSession? = null
     private val linkLock = Any()
+    /** The supervisor; read and replaced only under [linkLock]. */
     private var job: Job? = null
 
+    /**
+     * Starts the supervisor unless it's running. Under [linkLock]: callers on different threads
+     * would otherwise each see no job and launch one, and their sessions, sharing one client id,
+     * would keep knocking each other off the printer.
+     */
     override fun start() {
-        if (job?.isActive == true) return
-        job = scope.launch(ioDispatcher) { superviseLoop() }
+        synchronized(linkLock) {
+            if (job?.isActive == true) return
+            job = scope.launch(ioDispatcher) { superviseLoop() }
+        }
     }
 
     override fun stop() {

@@ -55,6 +55,38 @@ class JpegCameraTest {
         }
     }
 
+    /** A socket the test can inspect after open() gives up, or whose close fails like a broken TLS session. */
+    private class TrackingFactory(private val closeFails: Boolean = false) : SocketFactory() {
+        val created = mutableListOf<java.net.Socket>()
+        override fun createSocket(): java.net.Socket = object : java.net.Socket() {
+            override fun close() {
+                super.close()
+                if (closeFails) throw IOException("close failed")
+            }
+        }.also { created += it }
+        override fun createSocket(host: String?, port: Int) = throw UnsupportedOperationException()
+        override fun createSocket(host: String?, port: Int, localHost: java.net.InetAddress?, localPort: Int) = throw UnsupportedOperationException()
+        override fun createSocket(host: java.net.InetAddress?, port: Int) = throw UnsupportedOperationException()
+        override fun createSocket(address: java.net.InetAddress?, port: Int, localAddress: java.net.InetAddress?, localPort: Int) = throw UnsupportedOperationException()
+    }
+
+    @Test fun failedOpenClosesItsSocket() {
+        val port = ServerSocket(0).use { it.localPort } // nothing listens there now
+        val factory = TrackingFactory()
+        assertThrows(IOException::class.java) { JpegCameraStream.open(factory, "127.0.0.1", "abc", port) }
+        assertEquals(1, factory.created.size)
+        assert(factory.created.single().isClosed) { "socket left open after a failed open" }
+    }
+
+    @Test fun failedCloseIsLoggedNotThrown() {
+        camera("abc", listOf(jpeg(10))).use { server ->
+            val factory = TrackingFactory(closeFails = true)
+            val cam = JpegCameraStream.open(factory, "127.0.0.1", "abc", server.localPort)
+            cam.close() // must not throw
+            assert(factory.created.single().isClosed)
+        }
+    }
+
     @Test fun wrongCodeIsAClosedStream() {
         camera("right", listOf(jpeg(10))).use { server ->
             JpegCameraStream.open(SocketFactory.getDefault(), "127.0.0.1", "wrong", server.localPort).use { cam ->

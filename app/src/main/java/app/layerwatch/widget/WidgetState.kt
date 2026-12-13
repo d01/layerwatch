@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.glance.appwidget.updateAll
+import app.layerwatch.history.PrintRun
 import app.layerwatch.printer.printerModelName
 import app.layerwatch.protocol.PrinterStatus
 import app.layerwatch.storage.JsonFile
@@ -30,9 +31,11 @@ data class WidgetState(
     val percent: Int?,
     val remainingMinutes: Int?,
     val reportAtMs: Long,
+    /** The print [active] refers to, once the run tracker has named it; null otherwise. */
+    val runId: String? = null,
 ) {
     companion object {
-        fun from(serial: String, s: PrinterStatus, reportAtMs: Long) = WidgetState(
+        fun from(serial: String, s: PrinterStatus, reportAtMs: Long, run: PrintRun?) = WidgetState(
             model = printerModelName(serial),
             active = s.jobState.isActive,
             phase = if (s.jobState == app.layerwatch.protocol.JobState.Idle) "Ready" else Format.phase(s),
@@ -40,12 +43,23 @@ data class WidgetState(
             percent = s.percent,
             remainingMinutes = s.remainingMinutes?.takeIf { s.jobState.isActive },
             reportAtMs = reportAtMs,
+            // A finished run, or one this report isn't of, would let another print's frame through.
+            runId = run?.takeIf { s.jobState.isActive && it.isActive && it.matches(s) }?.id,
         )
     }
 }
 
 /**
- * The widget's persisted state: `widget.json` + `widget.jpg` in the app's files dir.
+ * Whether a frame taken during run [frameRun] may be shown with [state]. During a print,
+ * only one of that print's own: a frame from an earlier print looks like this one gone
+ * wrong. Between prints the last print's frame is the right picture.
+ */
+internal fun frameFits(state: WidgetState?, frameRun: String?): Boolean =
+    state?.active != true || (state.runId != null && state.runId == frameRun)
+
+/**
+ * The widget's persisted state: `widget.json`, and `widget.jpg` with the id of the run it
+ * was taken during in `widget.jpg.run`, in the app's files dir.
  * The widget reads only these, so it renders the last known state even when nothing
  * of Layerwatch is running.
  */
@@ -70,17 +84,21 @@ object WidgetStore {
             state.percent?.let { put("pct", it) }
             state.remainingMinutes?.let { put("rem", it) }
             put("at", state.reportAtMs)
+            state.runId?.let { put("run", it) }
         }
         atomicWrite(File(dir(context), "widget.json")) { it.writeText(json.toString()) }
         lastWritten = state
         refresh(context)
     }
 
-    /** Stores a camera frame for the widget, downscaled to keep RemoteViews light. */
-    suspend fun pushFrame(context: Context, frame: Bitmap) {
+    /** Stores a camera frame taken during run [runId] for the widget, downscaled to keep RemoteViews light. */
+    suspend fun pushFrame(context: Context, frame: Bitmap, runId: String) {
         val w = 480
         val scaled = Bitmap.createScaledBitmap(frame, w, (frame.height * w.toFloat() / frame.width).toInt(), true)
+        // Picture first: between the two writes the new picture carries the old run, which
+        // hides it; the other order would show the old picture as this run's.
         atomicWrite(File(dir(context), "widget.jpg")) { f -> f.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 80, it) } }
+        atomicWrite(File(dir(context), "widget.jpg.run")) { it.writeText(runId) }
         refresh(context)
     }
 
@@ -103,11 +121,18 @@ object WidgetStore {
             percent = long("pct")?.toInt(),
             remainingMinutes = long("rem")?.toInt(),
             reportAtMs = long("at") ?: 0L,
+            runId = str("run"),
         )
     }
 
-    fun readFrame(context: Context): Bitmap? =
-        File(dir(context), "widget.jpg").takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
+    /** The stored frame, if it may be shown with [state] (see [frameFits]). */
+    fun readFrame(context: Context, state: WidgetState?): Bitmap? {
+        val jpg = File(dir(context), "widget.jpg")
+        if (!jpg.exists()) return null
+        // Frames from before runs were recorded have no run file: fine between prints, never during one.
+        val frameRun = File(dir(context), "widget.jpg.run").takeIf { it.exists() }?.readText()
+        return if (frameFits(state, frameRun)) BitmapFactory.decodeFile(jpg.path) else null
+    }
 
     private suspend fun refresh(context: Context) {
         PrinterWidget().updateAll(context)

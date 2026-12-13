@@ -129,7 +129,8 @@ class PrintMonitorService : Service() {
                 // Off the collector so the snapshot never delays the next report.
                 alertJobs += scope.launch {
                     val picture = postAlertWithSnapshot(this@PrintMonitorService, notes, e)
-                    if (picture != null) WidgetStore.pushFrame(this@PrintMonitorService, picture)
+                    val run = recordKey ?: app.runs.current.value?.id
+                    if (picture != null && run != null) WidgetStore.pushFrame(this@PrintMonitorService, picture, run)
                     if (picture != null && outcome != null && recordKey != null) history.attachSnapshot(recordKey, picture)
                 }
                 alertJobs.removeAll { it.isCompleted }
@@ -233,13 +234,21 @@ class PrintMonitorService : Service() {
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
-    /** A fresh chamber frame for the home-screen widget every [WIDGET_FRAME_MS] (~0.5 MB each). */
+    /**
+     * A fresh chamber frame for the home-screen widget every [WIDGET_FRAME_MS] (~0.5 MB each).
+     * The widget hides frames from other prints, so a new print has none until this grabs
+     * one: while it can't (offline, the camera on screen, the run not yet named) it looks
+     * again every [WIDGET_RECHECK_MS] rather than waiting out the whole interval.
+     */
     private suspend fun refreshWidgetFrame() {
         while (true) {
             val cfg = repo.config.value
-            if (cfg != null && repo.link.value is LinkState.Online) {
-                Snapshot.grab(this, app.tls, cfg)?.let { WidgetStore.pushFrame(this, it) }
+            val run = app.runs.current.value?.takeIf { it.isActive }
+            if (cfg == null || run == null || repo.link.value !is LinkState.Online || Snapshot.cameraOnScreen) {
+                delay(WIDGET_RECHECK_MS)
+                continue
             }
+            Snapshot.grab(this, app.tls, cfg)?.let { WidgetStore.pushFrame(this, it, run.id) }
             delay(WIDGET_FRAME_MS)
         }
     }
@@ -261,6 +270,7 @@ class PrintMonitorService : Service() {
         /** Seen: the file is there within a minute or two of the print finishing. */
         private const val TIMELAPSE_WAIT_MS = 6 * 60_000L
         private const val WIDGET_FRAME_MS = 10 * 60_000L
+        private const val WIDGET_RECHECK_MS = 30_000L
         private const val CHANGE_WARN_MIN = 2
 
         /**

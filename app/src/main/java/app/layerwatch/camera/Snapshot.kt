@@ -50,6 +50,9 @@ object Snapshot {
         viewers.decrementAndGet()
     }
 
+    /** Whether a camera player is on screen, so [grab] would skip. */
+    val cameraOnScreen: Boolean get() = viewers.get() > 0
+
     @OptIn(UnstableApi::class)
     suspend fun grab(context: Context, tls: PrinterTls, config: PrinterConfig, timeoutMs: Long = 12_000): Bitmap? {
         // The demo has no camera; its "snapshot" is the job's render.

@@ -47,7 +47,7 @@ class PrinterWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val state = withContext(Dispatchers.IO) { WidgetStore.read(context) }
-        val frame = withContext(Dispatchers.IO) { WidgetStore.readFrame(context) }
+        val frame = withContext(Dispatchers.IO) { WidgetStore.readFrame(context, state) }
         provideContent { WidgetContent(state, frame) }
     }
 

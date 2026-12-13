@@ -52,9 +52,10 @@ class LayerwatchApp : Application() {
         // Mirror printer state to the home-screen widget whenever reports flow (app open
         // or monitor running). WidgetStore skips writes the widget wouldn't show.
         appScope.launch {
-            combine(printer.config, printer.status, printer.lastReportAtMs, ::Triple).collect { (cfg, s, at) ->
-                if (cfg != null && s != null && at != null) WidgetStore.push(this@LayerwatchApp, WidgetState.from(cfg.serial, s, at))
-            }
+            // The run too: a new print's first reports can come before the tracker names it.
+            combine(printer.config, printer.status, printer.lastReportAtMs, runs.current) { cfg, s, at, run ->
+                if (cfg != null && s != null && at != null) WidgetState.from(cfg.serial, s, at, run) else null
+            }.collect { state -> if (state != null) WidgetStore.push(this@LayerwatchApp, state) }
         }
     }
 }

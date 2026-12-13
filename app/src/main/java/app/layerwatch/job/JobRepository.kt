@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 /** Which job file and plate is printing; [runId] ([PrintRun.id]) tells prints of the same file apart. */
 data class JobKey(val name: String, val plate: Int, val runId: String? = null)
@@ -95,7 +96,7 @@ class JobRepository(
         // Without a task id, a layer below the last sample means a new print of the same job.
         if (run?.taskId == null && (_samples.value.lastOrNull()?.layer ?: 0) > layer) {
             _samples.value = emptyList()
-            runCatching { samplesFile(key).delete() }
+            samplesFile(key).delete()
         }
         val seen = lastSeenLayer
         lastSeenLayer = layer
@@ -104,7 +105,11 @@ class JobRepository(
         if ((observedChange && (last == null || layer > last)) || _samples.value.isEmpty()) {
             val sample = LayerSample(layer, System.currentTimeMillis())
             _samples.value = _samples.value + sample
-            runCatching { samplesFile(key).appendText("${sample.layer},${sample.atMs}\n") }
+            try {
+                samplesFile(key).appendText("${sample.layer},${sample.atMs}\n")
+            } catch (e: IOException) {
+                Log.w(TAG, "failed writing layer sample for $key", e)
+            }
         }
     }
 
@@ -120,12 +125,19 @@ class JobRepository(
         safeName(key.name) + "-" + key.runId.orEmpty().filter { it.isLetterOrDigit() || it == '-' } + ".layers",
     )
 
-    private fun loadSamples(key: JobKey): List<LayerSample> = runCatching {
-        samplesFile(key).readLines().mapNotNull { line ->
-            val (l, t) = line.split(',').takeIf { it.size == 2 } ?: return@mapNotNull null
-            LayerSample(l.toIntOrNull() ?: return@mapNotNull null, t.toLongOrNull() ?: return@mapNotNull null)
+    private fun loadSamples(key: JobKey): List<LayerSample> {
+        val f = samplesFile(key)
+        if (!f.isFile) return emptyList()
+        return try {
+            f.readLines().mapNotNull { line ->
+                val (l, t) = line.split(',').takeIf { it.size == 2 } ?: return@mapNotNull null
+                LayerSample(l.toIntOrNull() ?: return@mapNotNull null, t.toLongOrNull() ?: return@mapNotNull null)
+            }
+        } catch (e: IOException) {
+            Log.w(TAG, "failed reading layer samples for $key", e)
+            emptyList()
         }
-    }.getOrDefault(emptyList())
+    }
 
     /** Whether the job file [record] printed is still on the phone. */
     suspend fun hasArchived(record: PrintRecord): Boolean = withContext(Dispatchers.IO) { archived(record) != null }
@@ -134,8 +146,13 @@ class JobRepository(
     suspend fun readArchived(record: PrintRecord): JobLoad.Ready? = withContext(Dispatchers.IO) {
         val name = record.jobName ?: return@withContext null
         val found = archived(record) ?: return@withContext null
-        runCatching { JobArchive.read(found.file, found.plate) }.getOrNull()
-            ?.let { JobLoad.Ready(JobKey(name, found.plate), it) }
+        val parsed = try {
+            JobArchive.read(found.file, found.plate)
+        } catch (e: IOException) {
+            Log.w(TAG, "failed reading archived job ${found.file}", e)
+            null
+        }
+        parsed?.let { JobLoad.Ready(JobKey(name, found.plate), it) }
     }
 
     /**
@@ -158,7 +175,10 @@ class JobRepository(
                 val file = key.runId?.let(::readRun)?.file
                     ?: download(key)
                     ?: return@launch
-                if (key.plate !in JobArchive.plates(file)) error("The printer's job file doesn't include plate ${key.plate}")
+                if (key.plate !in JobArchive.plates(file)) {
+                    _state.value = JobLoad.Unavailable(key, "The printer's job file doesn't include plate ${key.plate}")
+                    return@launch
+                }
                 key.runId?.let { writeRun(it, CachedJob(file, key.plate)) }
                 _state.value = JobLoad.Parsing(key)
                 val started = System.currentTimeMillis()
@@ -166,9 +186,7 @@ class JobRepository(
                 Log.i(TAG, "parsed ${key.name}: ${job.gcode?.layers?.size} layers in ${System.currentTimeMillis() - started} ms")
                 file.setLastModified(System.currentTimeMillis())
                 _state.value = JobLoad.Ready(key, job)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 Log.w(TAG, "job load failed for $key", e)
                 _state.value = JobLoad.Unavailable(key, e.message ?: e.javaClass.simpleName)
             }
@@ -186,14 +204,26 @@ class JobRepository(
     private fun runFile(runKey: String) = File(dir, "run-" + runKey.filter { it.isLetterOrDigit() || it == '-' } + ".ref")
 
     /** Which cached file and plate a run printed; null if unknown or since pruned. */
-    private fun readRun(runKey: String): CachedJob? = runCatching {
-        val (name, plate) = runFile(runKey).readLines().takeIf { it.size >= 2 } ?: return null
-        CachedJob(File(dir, name).takeIf { it.exists() && it.length() > 0 } ?: return null, plate.toInt())
-    }.getOrNull()
+    private fun readRun(runKey: String): CachedJob? {
+        val f = runFile(runKey)
+        if (!f.isFile) return null
+        return try {
+            val (name, plateStr) = f.readLines().takeIf { it.size >= 2 } ?: return null
+            val plate = plateStr.toIntOrNull() ?: return null
+            CachedJob(File(dir, name).takeIf { it.exists() && it.length() > 0 } ?: return null, plate)
+        } catch (e: IOException) {
+            Log.w(TAG, "failed reading run reference $runKey", e)
+            null
+        }
+    }
 
     private fun writeRun(runKey: String, job: CachedJob) {
         if (readRun(runKey) == job) return
-        runCatching { runFile(runKey).writeText("${job.file.name}\n${job.plate}\n") }
+        try {
+            runFile(runKey).writeText("${job.file.name}\n${job.plate}\n")
+        } catch (e: IOException) {
+            Log.w(TAG, "failed writing run reference $runKey", e)
+        }
     }
 
     /** Finds and downloads the job file; null (with state set) if it isn't on the printer. */
@@ -204,7 +234,12 @@ class JobRepository(
         FtpsClient.connect(tls.socketFactory(cfg.serial), cfg.host, "bblp", cfg.accessCode).use { ftp ->
             // Jobs sent over the LAN land at the root; some firmware uses /cache or /model.
             val (path, size) = SEARCH_DIRS.firstNotNullOfOrNull { d ->
-                runCatching { ftp.list(d) }.getOrNull()?.firstOrNull { it.name == wanted }?.let { "${d.trimEnd('/')}/$wanted" to it.size }
+                val entries = try {
+                    ftp.list(d)
+                } catch (e: IOException) {
+                    null
+                }
+                entries?.firstOrNull { it.name == wanted }?.let { "${d.trimEnd('/')}/$wanted" to it.size }
             } ?: run {
                 _state.value = JobLoad.Unavailable(key, "This job's file isn't on the printer's storage")
                 return null
@@ -219,7 +254,7 @@ class JobRepository(
             part.outputStream().buffered().use { out ->
                 ftp.retrieve(path, out) { n -> _state.value = JobLoad.Downloading(key, n, size) }
             }
-            if (part.length() != size) error("Download incomplete: ${part.length()} of $size bytes")
+            if (part.length() != size) throw IOException("Download incomplete: ${part.length()} of $size bytes")
             part.renameTo(file)
             prune()
             Log.i(TAG, "downloaded $path ($size bytes)")
@@ -246,7 +281,14 @@ class JobRepository(
         val keptNames = kept.mapTo(HashSet()) { it.name }
         val keptBases = kept.mapTo(HashSet(), ::baseOf)
         dir.listFiles { f -> f.name.endsWith(".ref") }.orEmpty()
-            .filter { ref -> runCatching { ref.readLines().first() }.getOrNull() !in keptNames }
+            .filter { ref ->
+                val targetName = if (!ref.isFile) null else try {
+                    ref.useLines { it.firstOrNull() }
+                } catch (e: IOException) {
+                    null
+                }
+                targetName == null || !keptNames.contains(targetName)
+            }
             .forEach { it.delete() }
         dir.listFiles { f -> f.name.endsWith(".layers") }.orEmpty()
             .filter { f -> f.name.removeSuffix(".layers").let { b -> keptBases.none { b == it || b.startsWith("$it-task-") || b.startsWith("$it-run-") } } }

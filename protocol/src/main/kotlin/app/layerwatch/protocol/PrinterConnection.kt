@@ -3,7 +3,6 @@ package app.layerwatch.protocol
 import app.layerwatch.protocol.mqtt.MqttAuthException
 import app.layerwatch.protocol.mqtt.MqttPacket
 import app.layerwatch.protocol.mqtt.MqttSession
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -127,7 +126,13 @@ class PrinterConnection(
     /** Publishes a raw command to the printer. Returns false if not currently online. */
     fun send(json: String): Boolean {
         val s = session ?: return false
-        return runCatching { s.publish(requestTopic, json.toByteArray()) }.isSuccess
+        return try {
+            s.publish(requestTopic, json.toByteArray())
+            true
+        } catch (e: IOException) {
+            closeSession()
+            false
+        }
     }
 
     private suspend fun superviseLoop() {
@@ -151,15 +156,13 @@ class PrinterConnection(
                 _link.value = LinkState.Online(clock())
                 runInterruptible { readLoop(s) { attempt = 0 } }
                 reason = "Connection ended"
-            } catch (e: CancellationException) {
-                throw e
             } catch (e: MqttAuthException) {
                 _link.value = LinkState.AuthFailed(e.message ?: "Access code rejected")
                 closeSession()
                 kick.receive() // wait for reconnectNow(), e.g. after the user fixes the code
                 attempt = 0
                 continue
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 reason = e.message ?: e.javaClass.simpleName
             } finally {
                 closeSession()

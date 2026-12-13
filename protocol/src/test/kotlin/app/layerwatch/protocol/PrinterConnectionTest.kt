@@ -108,4 +108,30 @@ class PrinterConnectionTest {
         withTimeout(2_000) { slow.link.first { it is LinkState.Online } }
         slow.stop()
     }
+
+    @Test fun programmingErrorPropagatesToUncaughtHandler() = runBlocking {
+        val uncaught = kotlinx.coroutines.CompletableDeferred<Throwable>()
+        val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, t -> uncaught.complete(t) }
+        val guardedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + handler)
+        val brokenFactory = object : SocketFactory() {
+            override fun createSocket(): java.net.Socket = throw IllegalStateException("programming defect")
+            override fun createSocket(host: String?, port: Int) = createSocket()
+            override fun createSocket(host: String?, port: Int, localHost: java.net.InetAddress?, localPort: Int) = createSocket()
+            override fun createSocket(host: java.net.InetAddress?, port: Int) = createSocket()
+            override fun createSocket(address: java.net.InetAddress?, port: Int, localAddress: java.net.InetAddress?, localPort: Int) = createSocket()
+        }
+        val c = PrinterConnection(
+            PrinterEndpoint("127.0.0.1", Fixtures.SERIAL, "secret"),
+            brokenFactory, guardedScope, fast, port = printer.port,
+        )
+        try {
+            c.start()
+            val thrown = withTimeout(2_000) { uncaught.await() }
+            assertTrue(thrown is IllegalStateException)
+            assertEquals("programming defect", thrown.message)
+        } finally {
+            c.stop()
+            guardedScope.cancel()
+        }
+    }
 }

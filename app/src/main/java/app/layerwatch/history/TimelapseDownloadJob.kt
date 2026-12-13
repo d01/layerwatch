@@ -13,13 +13,13 @@ import android.os.PersistableBundle
 import android.util.Log
 import app.layerwatch.LayerwatchApp
 import app.layerwatch.R
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 /**
  * Downloads a timelapse as a *user-initiated data transfer* job: Android's mechanism for
@@ -56,9 +56,7 @@ class TimelapseDownloadJob : JobService() {
                 if (save) saveToMovies(this@TimelapseDownloadJob, file)
                 Log.i(TAG, "downloaded $name")
                 jobFinished(params, false)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 Log.w(TAG, "download of $name failed", e)
                 app.timelapses.report(name, Download.Failed(e.message ?: e.javaClass.simpleName))
                 jobFinished(params, false)
@@ -132,7 +130,7 @@ class TimelapseDownloadJob : JobService() {
 }
 
 /** Copies a downloaded timelapse into Movies/Layerwatch (no storage permission needed). */
-fun saveToMovies(context: Context, file: java.io.File): Boolean = runCatching {
+fun saveToMovies(context: Context, file: java.io.File): Boolean = try {
     val resolver = context.contentResolver
     val values = android.content.ContentValues().apply {
         put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, file.name)
@@ -146,4 +144,7 @@ fun saveToMovies(context: Context, file: java.io.File): Boolean = runCatching {
     values.put(android.provider.MediaStore.Video.Media.IS_PENDING, 0)
     resolver.update(uri, values, null, null)
     true
-}.getOrDefault(false)
+} catch (e: IOException) {
+    Log.w("layerwatch.timelapse", "saveToMovies failed for ${file.name}", e)
+    false
+}

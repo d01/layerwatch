@@ -93,12 +93,13 @@ class PrinterConnection(
     }
 
     override fun stop() {
-        synchronized(linkLock) {
+        val current = synchronized(linkLock) {
             job?.cancel()
             job = null
             _link.value = LinkState.Stopped
+            session.also { session = null }
         }
-        session?.let(::closeInBackground)
+        current?.let(::closeInBackground)
     }
 
     /**
@@ -108,6 +109,24 @@ class PrinterConnection(
     private suspend fun setLink(state: LinkState) {
         val context = coroutineContext
         synchronized(linkLock) { if (context.isActive) _link.value = state }
+    }
+
+    /**
+     * Makes [s] the current session, unless [stop] got in first. Under [linkLock], so either
+     * stop() finds the session and closes it, or the loop finds itself cancelled; never neither.
+     */
+    private suspend fun adopt(s: MqttSession): Boolean {
+        val context = coroutineContext
+        synchronized(linkLock) {
+            if (!context.isActive) return false
+            session = s
+            return true
+        }
+    }
+
+    /** Clears [s] as the current session, unless stop() or a newer loop has replaced it. */
+    private fun release(s: MqttSession) {
+        synchronized(linkLock) { if (session === s) session = null }
     }
 
     /**
@@ -167,24 +186,24 @@ class PrinterConnection(
             setLink(LinkState.Connecting(attempt))
             var reason: String
             try {
-                val s = runInterruptible {
-                    MqttSession.open(
-                        socketFactory, endpoint.host, port, clientId,
-                        username = "bblp", password = endpoint.accessCode,
-                        keepAliveSec = timing.keepAliveSec,
-                        connectTimeoutMs = timing.connectTimeoutMs,
-                        readTimeoutMs = timing.pingIntervalMs,
-                    )
-                }
+                // A plain call, not runInterruptible: sockets ignore interrupts, and if stop()
+                // cancelled meanwhile, runInterruptible would drop the opened session unclosed.
+                val s = MqttSession.open(
+                    socketFactory, endpoint.host, port, clientId,
+                    username = "bblp", password = endpoint.accessCode,
+                    keepAliveSec = timing.keepAliveSec,
+                    connectTimeoutMs = timing.connectTimeoutMs,
+                    readTimeoutMs = timing.pingIntervalMs,
+                )
                 s.use {
-                    session = s
+                    if (!adopt(s)) return // stopped while connecting; use{} closes it
                     try {
                         s.subscribe(reportTopic)
                         requestFullStatus()
                         setLink(LinkState.Online(clock()))
                         runInterruptible { readLoop(s) { attempt = 0 } }
                     } finally {
-                        session = null
+                        release(s)
                     }
                 }
                 reason = "Connection ended"

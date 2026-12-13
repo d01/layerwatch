@@ -56,6 +56,20 @@ class PrinterConnectionTest {
         assertEquals(LinkState.Stopped, c.link.value)
     }
 
+    /** Stopped mid-handshake: the session that opens afterwards is closed, not left running. */
+    @Test fun stopWhileConnectingClosesTheNewSession() = runBlocking {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        printer.connackGate = gate
+        val c = connection()
+        c.start()
+        withTimeout(5_000) { while (printer.connects.get() == 0) kotlinx.coroutines.delay(10) }
+        c.stop()
+        gate.countDown() // the handshake completes after stop()
+        withTimeout(5_000) { while (printer.disconnects.get() + printer.hangups.get() == 0) kotlinx.coroutines.delay(10) }
+        assertEquals("no pushall from a stopped connection", 0, printer.pushalls.get())
+        assertEquals(LinkState.Stopped, c.link.value)
+    }
+
     /** A printing printer reports every second; the client must still ping, or the broker drops it. */
     @Test fun pingsEvenWhileReportsKeepArriving() = runBlocking {
         val c = connection()

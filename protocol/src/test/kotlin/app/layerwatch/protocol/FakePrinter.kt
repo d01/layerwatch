@@ -8,6 +8,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -30,7 +32,11 @@ class FakePrinter(
     val requests = CopyOnWriteArrayList<String>()
     /** Sessions that ended in an I/O error: the client hung up, or [dropClients] cut it off. */
     val hangups = AtomicInteger()
+    /** Sessions the client ended cleanly with DISCONNECT. */
+    val disconnects = AtomicInteger()
     @Volatile var silent = false
+    /** While set, CONNACK waits for it to open, holding the client mid-handshake. */
+    @Volatile var connackGate: CountDownLatch? = null
     private val clients = CopyOnWriteArrayList<Socket>()
     /** Anything else that broke one of the fake's threads; [close] rethrows the first, failing the test. */
     private val failures = CopyOnWriteArrayList<Throwable>()
@@ -84,6 +90,7 @@ class FakePrinter(
             when (header ushr 4) {
                 1 -> { // CONNECT: password is the last string in the payload
                     connects.incrementAndGet()
+                    connackGate?.let { check(it.await(5, TimeUnit.SECONDS)) { "CONNACK gate never opened" } }
                     val ok = String(body).endsWith(accessCode)
                     out.packet(0x20, byteArrayOf(0, if (ok) 0 else 5))
                     if (!ok) return
@@ -101,7 +108,7 @@ class FakePrinter(
                     }
                 }
                 12 -> { pings.incrementAndGet(); out.packet(0xD0, ByteArray(0)) } // PINGRESP
-                14 -> return // DISCONNECT
+                14 -> { disconnects.incrementAndGet(); return } // DISCONNECT
             }
         }
     }

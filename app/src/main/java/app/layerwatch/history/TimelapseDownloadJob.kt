@@ -53,8 +53,17 @@ class TimelapseDownloadJob : JobService() {
                     }
                 }
                 app.timelapses.report(name, Download.Done(file))
-                if (save) saveToMovies(this@TimelapseDownloadJob, file)
                 Log.i(TAG, "downloaded $name")
+                if (save) {
+                    val saved = try {
+                        saveToMovies(this@TimelapseDownloadJob, file)
+                        true
+                    } catch (e: IOException) {
+                        Log.w(TAG, "saving $name to Movies failed", e)
+                        false
+                    }
+                    app.timelapses.report(name, Download.Done(file, savedToMovies = saved))
+                }
                 jobFinished(params, false)
             } catch (e: IOException) {
                 Log.w(TAG, "download of $name failed", e)
@@ -129,8 +138,11 @@ class TimelapseDownloadJob : JobService() {
     }
 }
 
-/** Copies a downloaded timelapse into Movies/Layerwatch (no storage permission needed). */
-fun saveToMovies(context: Context, file: java.io.File): Boolean = try {
+/**
+ * Copies a downloaded timelapse into Movies/Layerwatch (no storage permission needed).
+ * @throws IOException if MediaStore won't take it (e.g. storage full); nothing is left behind.
+ */
+fun saveToMovies(context: Context, file: java.io.File) {
     val resolver = context.contentResolver
     val values = android.content.ContentValues().apply {
         put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, file.name)
@@ -138,13 +150,16 @@ fun saveToMovies(context: Context, file: java.io.File): Boolean = try {
         put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "Movies/Layerwatch")
         put(android.provider.MediaStore.Video.Media.IS_PENDING, 1)
     }
-    val uri = checkNotNull(resolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values))
-    resolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+    val uri = resolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        ?: throw IOException("Couldn't create ${file.name} in Movies")
+    try {
+        val out = resolver.openOutputStream(uri) ?: throw IOException("Couldn't open $uri for writing")
+        out.use { file.inputStream().use { input -> input.copyTo(it) } }
+    } catch (e: IOException) {
+        resolver.delete(uri, null, null) // don't leave a half-written, pending entry
+        throw e
+    }
     values.clear()
     values.put(android.provider.MediaStore.Video.Media.IS_PENDING, 0)
     resolver.update(uri, values, null, null)
-    true
-} catch (e: IOException) {
-    Log.w("layerwatch.timelapse", "saveToMovies failed for ${file.name}", e)
-    false
 }

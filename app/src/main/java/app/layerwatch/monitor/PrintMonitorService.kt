@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import java.io.IOException
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
@@ -102,7 +103,14 @@ class PrintMonitorService : Service() {
                     key = run.id
                     history.begin(run.id, s.jobName, s.totalLayers, System.currentTimeMillis())
                     // Note which timelapses already exist, so the one this print adds can be found.
-                    scope.launch { app.timelapses.snapshotBefore(run.id) }
+                    scope.launch {
+                        try {
+                            app.timelapses.snapshotBefore(run.id)
+                        } catch (e: IOException) {
+                            // Its timelapse is then told apart by a list taken as it ends.
+                            Log.w(TAG, "couldn't list timelapses as ${run.id} started", e)
+                        }
+                    }
                 }
             }
             detector.update(s).forEach { e ->

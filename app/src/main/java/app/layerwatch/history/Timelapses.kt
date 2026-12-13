@@ -12,11 +12,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** Where a timelapse download stands, app-wide (it outlives the screen that started it). */
 sealed interface Download {
     data class Running(val bytes: Long, val total: Long) : Download
-    data class Done(val file: File) : Download
+    /** [savedToMovies]: how the copy to Movies went, when the download was asked to make one. */
+    data class Done(val file: File, val savedToMovies: Boolean? = null) : Download
     data class Failed(val message: String) : Download
 }
 
@@ -58,24 +62,18 @@ class Timelapses(
     /**
      * Record the timelapse files that exist as [key] starts. Idempotent. Retries while the
      * printer's WiFi drops out: without this list the print's file can't be told apart.
+     * @throws IOException from the last try if the printer stays unreachable throughout.
      */
     suspend fun snapshotBefore(key: String) = withContext(Dispatchers.IO) {
         if (printer.config.value?.isDemo == true) return@withContext
         val f = beforeFile(key)
-        repeat(SNAPSHOT_TRIES) { attempt ->
-            if (f.exists()) return@withContext
-            runCatching {
-                val names = list().map { it.name }
-                historyDir.mkdirs()
-                val tmp = File(historyDir, f.name + ".tmp")
-                tmp.writeText(names.joinToString("\n"))
-                tmp.renameTo(f)
-                Log.i(TAG, "recorded ${names.size} existing timelapses before $key")
-            }.onFailure {
-                Log.w(TAG, "couldn't snapshot timelapses for $key (try ${attempt + 1}): $it")
-                delay(RETRY_MS)
-            }
-        }
+        if (f.exists()) return@withContext
+        val names = retrying("listing timelapses before $key", tries = SNAPSHOT_TRIES) { list() }.map { it.name }
+        historyDir.mkdirs()
+        val tmp = File(historyDir, f.name + ".tmp")
+        tmp.writeText(names.joinToString("\n"))
+        Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        Log.i(TAG, "recorded ${names.size} existing timelapses before $key")
     }
 
     /**
@@ -87,11 +85,11 @@ class Timelapses(
         if (printer.config.value?.isDemo == true) return@withContext null
         // Without the start list, a list taken now does: the file isn't written yet.
         val baseline = beforeFile(key).takeIf { it.exists() }?.readLines()?.filter { it.isNotEmpty() }?.toSet()
-            ?: retrying { list().map { it.name }.toSet() }
+            ?: retrying("listing timelapses as $key ends") { list() }.map { it.name }.toSet()
         var added: NewFile = NewFile.None
         while (added == NewFile.None) {
             delay(RETRY_MS)
-            added = runCatching { newFile(baseline, list()) }.getOrDefault(NewFile.None)
+            added = newFile(baseline, retrying("looking for $key's timelapse") { list() })
         }
         (added as? NewFile.One)?.name
             .also { Log.i(TAG, if (it != null) "timelapse of $key is $it" else "several new timelapses since $key started; not linking") }
@@ -103,18 +101,37 @@ class Timelapses(
         list().firstOrNull { it.name == name }?.let { TimelapseRef(it.name, it.size) }
     }
 
-    private suspend fun <T> retrying(block: () -> T): T {
+    /**
+     * Runs [block] until it succeeds, waiting [RETRY_MS] after each I/O failure (the
+     * printer's WiFi drops out). After [tries] failures the last one is thrown; by default
+     * there's no limit, for callers that bound the wait themselves.
+     */
+    private suspend fun <T> retrying(what: String, tries: Int = Int.MAX_VALUE, block: () -> T): T {
+        var attempt = 1
         while (true) {
-            runCatching(block).onSuccess { return it }.onFailure { Log.w(TAG, "timelapse list failed: $it") }
+            try {
+                return block()
+            } catch (e: IOException) { // exception-policy: transient-retry
+                if (attempt >= tries) throw e
+                Log.w(TAG, "$what failed (try $attempt): $e")
+                attempt++
+            }
             delay(RETRY_MS)
         }
     }
 
-    /** Small thumbnail the printer keeps for each timelapse; cached. */
+    /** Small thumbnail the printer keeps for each timelapse; cached. Null if it can't be had. */
     suspend fun thumbnail(ref: TimelapseRef): File? = withContext(Dispatchers.IO) {
         val out = File(cacheDir, "thumb-${ref.name.removeSuffix(".mp4")}.jpg")
         if (out.exists() && out.length() > 0) return@withContext out
-        runCatching { download(ref.thumbnailPath, out) {} ; out }.getOrNull()
+        try {
+            download(ref.thumbnailPath, out) {}
+            out
+        } catch (e: IOException) {
+            // Only a poster: the screen falls back to the print's final snapshot.
+            Log.w(TAG, "no thumbnail for ${ref.name}: $e")
+            null
+        }
     }
 
     /**
@@ -131,8 +148,8 @@ class Timelapses(
         client().use { ftp ->
             java.io.FileOutputStream(part, /* append = */ true).buffered().use { ftp.retrieve(ref.path, it, offset, onProgress) }
         }
-        check(part.length() == ref.size) { "Download incomplete (${part.length()} of ${ref.size} bytes)" }
-        part.renameTo(out)
+        if (part.length() != ref.size) throw IOException("Download incomplete (${part.length()} of ${ref.size} bytes)")
+        Files.move(part.toPath(), out.toPath(), StandardCopyOption.ATOMIC_MOVE)
         prune()
         out
     }
@@ -143,11 +160,12 @@ class Timelapses(
         cacheDir.mkdirs()
         val part = File(out.parentFile, out.name + ".part")
         client().use { ftp -> part.outputStream().buffered().use { ftp.retrieve(path, it, onProgress = onProgress) } }
-        part.renameTo(out)
+        Files.move(part.toPath(), out.toPath(), StandardCopyOption.ATOMIC_MOVE)
     }
 
+    /** @throws IOException if no printer is set up (it can be forgotten mid-print). */
     private fun client(): FtpsClient {
-        val cfg = checkNotNull(printer.config.value) { "No printer configured" }
+        val cfg = printer.config.value ?: throw IOException("No printer is set up")
         return FtpsClient.connect(tls.socketFactory(cfg.serial), cfg.host, "bblp", cfg.accessCode)
     }
 

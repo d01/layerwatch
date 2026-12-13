@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.provider.MediaStore
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
@@ -72,6 +73,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+
+private const val TAG = "layerwatch.history"
 
 private sealed interface Lapse {
     data object Searching : Lapse
@@ -114,13 +118,15 @@ fun HistoryEntryScreen(record: PrintRecord, onBack: () -> Unit) {
             )
             return@LaunchedEffect
         }
-        lapse = runCatching { app.timelapses.find(name) }.fold(
-            onSuccess = { ref ->
-                if (ref == null) Lapse.None("This print's timelapse ($name) is no longer on the printer.")
-                else Lapse.Found(ref, app.timelapses.thumbnail(ref)?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() })
-            },
-            onFailure = { Lapse.None("Couldn't reach the printer's storage: ${it.message}") },
-        )
+        val ref = try {
+            app.timelapses.find(name)
+        } catch (e: IOException) {
+            Log.w(TAG, "timelapse lookup for ${record.key} failed", e)
+            lapse = Lapse.None("Couldn't reach the printer's storage: ${e.message}")
+            return@LaunchedEffect
+        }
+        lapse = if (ref == null) Lapse.None("This print's timelapse ($name) is no longer on the printer.")
+        else Lapse.Found(ref, app.timelapses.thumbnail(ref)?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() })
     }
 
     // Downloads live in the app (a user-initiated job), not this screen: leaving doesn't stop them.
@@ -130,6 +136,8 @@ fun HistoryEntryScreen(record: PrintRecord, onBack: () -> Unit) {
     val cached = found?.ref?.let { app.timelapses.cachedFile(it) }
     val dl: Download? = found?.let { downloads[it.ref.name] } ?: cached?.let { Download.Done(it) }
     val ready = (dl as? Download.Done)?.file
+    // A save the download job made when asked to save before the file was here.
+    val jobSaved = (dl as? Download.Done)?.savedToMovies?.let { if (it) "Saved to Movies" else "Save failed" }
     LaunchedEffect(ready, wantPlay) { if (ready != null && wantPlay) playing = true }
 
     fun play() {
@@ -140,7 +148,15 @@ fun HistoryEntryScreen(record: PrintRecord, onBack: () -> Unit) {
 
     fun save() {
         val ref = found?.ref ?: return
-        if (ready != null) scope.launch { saved = if (withContext(Dispatchers.IO) { saveToMovies(context, ready) }) "Saved to Movies" else "Save failed" }
+        if (ready != null) scope.launch {
+            saved = try {
+                withContext(Dispatchers.IO) { saveToMovies(context, ready) }
+                "Saved to Movies"
+            } catch (e: IOException) {
+                Log.w(TAG, "saving ${ready.name} to Movies failed", e)
+                "Save failed"
+            }
+        }
         else { TimelapseDownloadJob.start(context, ref, saveWhenDone = true); saved = "Saving when downloaded" }
     }
 
@@ -197,7 +213,7 @@ fun HistoryEntryScreen(record: PrintRecord, onBack: () -> Unit) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ControlButton("Play timelapse", ControlStyle.Primary, { play() }, Modifier.weight(1f), minHeight = 48.dp) {}
-                        ControlButton(saved ?: "Save to phone", ControlStyle.Secondary, { save() }, Modifier.weight(1f), minHeight = 48.dp, enabled = saved == null) {}
+                        ControlButton(jobSaved ?: saved ?: "Save to phone", ControlStyle.Secondary, { save() }, Modifier.weight(1f), minHeight = 48.dp, enabled = jobSaved == null && saved == null) {}
                     }
                     Text(
                         "%.1f MB on the printer".format(l.ref.size / 1e6) + if (ready != null) " · downloaded" else "",

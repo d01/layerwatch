@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.layerwatch.R
@@ -110,10 +111,11 @@ fun DashboardScreen(
     var openRecord by rememberSaveable { mutableStateOf<String?>(null) }
     var showDetails by rememberSaveable { mutableStateOf(false) }
 
-    // Hold the printer connection open while the dashboard is visible.
-    DisposableEffect(vm) {
+    // Hold the printer connection open while the dashboard is visible. Leaving starts the
+    // repository's linger, so a fold, rotation or quick app switch keeps the session.
+    LifecycleStartEffect(vm) {
         val release = vm.acquireConnection()
-        onDispose(release)
+        onStopOrDispose { release() }
     }
 
     // A print seen while open is handed to the background monitor (state only updates

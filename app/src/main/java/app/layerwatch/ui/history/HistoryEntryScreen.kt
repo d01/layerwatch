@@ -58,6 +58,7 @@ import app.layerwatch.history.Download
 import app.layerwatch.history.TimelapseDownloadJob
 import app.layerwatch.history.TimelapseRef
 import app.layerwatch.history.saveToMovies
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.layerwatch.ui.components.Bar
 import app.layerwatch.ui.components.DetailsLink
@@ -105,10 +106,10 @@ fun HistoryEntryScreen(record: PrintRecord, onBack: () -> Unit) {
         app.history.snapshot(record)?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() }
     }
 
-    // The printer connection must be up for FTPS; hold it while this page is open.
-    DisposableEffect(Unit) {
+    // The printer connection must be up for FTPS; hold it while this page is visible.
+    LifecycleStartEffect(Unit) {
         val release = app.printer.acquire()
-        onDispose(release)
+        onStopOrDispose { release() }
     }
     LaunchedEffect(record.key, record.timelapse) {
         val name = record.timelapse ?: run {

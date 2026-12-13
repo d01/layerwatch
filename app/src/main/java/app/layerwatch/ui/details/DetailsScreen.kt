@@ -26,7 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +40,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.layerwatch.R
@@ -63,9 +63,9 @@ import app.layerwatch.ui.theme.Palette
 @Composable
 fun DetailsScreen(onBack: () -> Unit, vm: DetailsViewModel = viewModel()) {
     BackHandler(onBack = onBack)
-    DisposableEffect(vm) {
+    LifecycleStartEffect(vm) {
         val release = vm.acquireConnection()
-        onDispose(release)
+        onStopOrDispose { release() }
     }
     val state by vm.state.collectAsStateWithLifecycle()
     DetailsContent(state, onBack, vm::retry, vm::skipObject)

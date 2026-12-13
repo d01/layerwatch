@@ -7,16 +7,19 @@ import android.util.Log
 import androidx.glance.appwidget.updateAll
 import app.layerwatch.printer.printerModelName
 import app.layerwatch.protocol.PrinterStatus
+import app.layerwatch.storage.JsonFile
 import app.layerwatch.ui.components.Format
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** What the widget shows: a flattened, already-formatted copy of the printer's state. */
 data class WidgetState(
@@ -81,11 +84,18 @@ object WidgetStore {
         refresh(context)
     }
 
-    fun read(context: Context): WidgetState? = runCatching {
-        val o = Json.parseToJsonElement(File(dir(context), "widget.json").readText()).jsonObject
+    /** The last state written; null before the first, or if the file is unreadable (the next push rewrites it). */
+    fun read(context: Context): WidgetState? {
+        val file = File(dir(context), "widget.json")
+        val o = try {
+            JsonFile.read<JsonObject>(file) ?: return null
+        } catch (e: IOException) {
+            Log.w(TAG, "${file.name} is unreadable; showing nothing until the next report", e)
+            return null
+        }
         fun str(k: String) = (o[k] as? JsonPrimitive)?.content
         fun long(k: String) = (o[k] as? JsonPrimitive)?.longOrNull
-        WidgetState(
+        return WidgetState(
             model = str("model") ?: "Printer",
             active = str("active") == "true",
             phase = str("phase") ?: "—",
@@ -94,7 +104,7 @@ object WidgetStore {
             remainingMinutes = long("rem")?.toInt(),
             reportAtMs = long("at") ?: 0L,
         )
-    }.getOrNull()
+    }
 
     fun readFrame(context: Context): Bitmap? =
         File(dir(context), "widget.jpg").takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
@@ -106,7 +116,7 @@ object WidgetStore {
     private inline fun atomicWrite(target: File, write: (File) -> Unit) {
         val tmp = File(target.parentFile, target.name + ".tmp")
         write(tmp)
-        tmp.renameTo(target)
+        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
     }
 
     /** Re-render at least this often so the "as of" age doesn't go stale on screen. */

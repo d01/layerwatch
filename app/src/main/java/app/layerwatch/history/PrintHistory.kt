@@ -1,21 +1,23 @@
 package app.layerwatch.history
 
 import android.graphics.Bitmap
+import android.util.Log
+import app.layerwatch.storage.JsonFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 enum class Outcome { InProgress, Finished, Failed, Stopped, Unknown }
 
@@ -56,7 +58,7 @@ data class PrintRecord(
                 jobName = str("job"),
                 firstSeenAtMs = long("seen") ?: return null,
                 endedAtMs = long("ended"),
-                outcome = str("outcome")?.let { runCatching { Outcome.valueOf(it) }.getOrNull() } ?: Outcome.Unknown,
+                outcome = str("outcome")?.let { name -> Outcome.entries.firstOrNull { it.name == name } } ?: Outcome.Unknown,
                 printError = str("error"),
                 totalLayers = long("layers")?.toInt(),
                 snapshotFile = str("snapshot"),
@@ -91,7 +93,7 @@ class PrintHistory(private val dir: File) {
         val name = "snap-" + fileSafe(key, 40) + ".jpg"
         val tmp = File(dir, "$name.tmp")
         tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-        tmp.renameTo(File(dir, name))
+        Files.move(tmp.toPath(), File(dir, name).toPath(), StandardCopyOption.ATOMIC_MOVE)
         edit { list -> list.map { if (it.key == key) it.copy(snapshotFile = name) else it } }
     }
 
@@ -132,18 +134,21 @@ class PrintHistory(private val dir: File) {
         // Snapshots of records that fell off the end go with them.
         _records.value.filter { old -> next.none { it.key == old.key } }.forEach { snapshot(it)?.delete() }
         _records.value = next
-        dir.mkdirs()
-        val tmp = File(dir, "history.json.tmp")
-        tmp.writeText(JsonArray(next.map { it.toJson() }).toString())
-        tmp.renameTo(file)
+        JsonFile.write(file, JsonArray(next.map { it.toJson() }).toString())
     }
 
-    private fun load(): List<PrintRecord> = runCatching {
-        Json.parseToJsonElement(file.readText()).jsonArray.mapNotNull { PrintRecord.fromJson(it.jsonObject) }
-    }.getOrDefault(emptyList())
+    /** The saved history. One that can't be read is set aside, not lost to the next save. */
+    private fun load(): List<PrintRecord> = try {
+        JsonFile.read<JsonArray>(file).orEmpty().mapNotNull { (it as? JsonObject)?.let(PrintRecord::fromJson) }
+    } catch (e: IOException) {
+        val aside = JsonFile.setAside(file)
+        Log.w(TAG, "${file.name} is unreadable; starting afresh, the old one kept as ${aside.name}", e)
+        emptyList()
+    }
 
     companion object {
         const val MAX_RECORDS = 200
+        private const val TAG = "layerwatch.history"
 
         /**
          * [key] as a file name part of at most [max] characters. A longer key keeps its start

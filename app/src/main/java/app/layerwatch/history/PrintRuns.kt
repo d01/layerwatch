@@ -1,18 +1,19 @@
 package app.layerwatch.history
 
+import android.util.Log
 import app.layerwatch.protocol.JobState
 import app.layerwatch.protocol.PrinterStatus
+import app.layerwatch.storage.JsonFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
+import java.io.IOException
 
 /**
  * One print as Layerwatch saw it. [id] is what history, the job file, layer samples and
@@ -48,7 +49,7 @@ data class PrintRun(
                 taskId = str("task"),
                 jobName = str("job") ?: return null,
                 startedAtMs = (o["started"] as? JsonPrimitive)?.longOrNull ?: return null,
-                end = str("end")?.let { runCatching { Outcome.valueOf(it) }.getOrNull() },
+                end = str("end")?.let { name -> Outcome.entries.firstOrNull { it.name == name } },
             )
         }
     }
@@ -78,17 +79,25 @@ class PrintRuns(dir: File, private val legacyId: (taskId: String) -> String? = {
         val next = next(cur, s, nowMs, legacyId) ?: return
         if (next == cur) return
         _current.value = next
-        runCatching {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(next.toJson().toString())
-            tmp.renameTo(file)
+        try {
+            JsonFile.write(file, next.toJson().toString())
+        } catch (e: IOException) {
+            // The run carries on in memory; only a restart before the next save would lose it.
+            Log.w(TAG, "couldn't save ${file.name}", e)
         }
     }
 
-    private fun load(): PrintRun? = runCatching { PrintRun.fromJson(Json.parseToJsonElement(file.readText()).jsonObject) }.getOrNull()
+    private fun load(): PrintRun? = try {
+        JsonFile.read<JsonObject>(file)?.let(PrintRun::fromJson)
+    } catch (e: IOException) {
+        val aside = JsonFile.setAside(file)
+        Log.w(TAG, "${file.name} is unreadable; starting afresh, the old one kept as ${aside.name}", e)
+        null
+    }
 
     internal companion object {
+        private const val TAG = "layerwatch.history"
+
         /** The run after [s]; null when [s] says nothing about runs. */
         fun next(cur: PrintRun?, s: PrinterStatus, nowMs: Long, legacyId: (String) -> String? = { null }): PrintRun? = when {
             s.jobState == JobState.Unknown -> null

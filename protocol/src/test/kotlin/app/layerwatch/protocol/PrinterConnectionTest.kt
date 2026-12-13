@@ -45,6 +45,17 @@ class PrinterConnectionTest {
         c.stop()
     }
 
+    /** Stopping is final: no reconnecting afterwards, and the link stays Stopped. */
+    @Test fun stopEndsTheConnectionForGood() = runBlocking {
+        val c = connection()
+        c.start()
+        withTimeout(5_000) { c.link.first { it is LinkState.Online } }
+        c.stop()
+        Thread.sleep(1_500) // several backoff periods
+        assertEquals(1, printer.connects.get())
+        assertEquals(LinkState.Stopped, c.link.value)
+    }
+
     /** A printing printer reports every second; the client must still ping, or the broker drops it. */
     @Test fun pingsEvenWhileReportsKeepArriving() = runBlocking {
         val c = connection()

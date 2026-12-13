@@ -84,6 +84,7 @@ class PrinterConnection(
     private val clientId = "layerwatch-" + Random.nextInt(0, Int.MAX_VALUE).toString(36)
 
     @Volatile private var session: MqttSession? = null
+    private val linkLock = Any()
     private var job: Job? = null
 
     override fun start() {
@@ -92,10 +93,21 @@ class PrinterConnection(
     }
 
     override fun stop() {
-        job?.cancel()
-        job = null
+        synchronized(linkLock) {
+            job?.cancel()
+            job = null
+            _link.value = LinkState.Stopped
+        }
         session?.let(::closeInBackground)
-        _link.value = LinkState.Stopped
+    }
+
+    /**
+     * Sets the link state from the supervisor, unless [stop] has cancelled it: a loop still
+     * unwinding from its closed session must not overwrite Stopped, or a newer loop's state.
+     */
+    private suspend fun setLink(state: LinkState) {
+        val context = coroutineContext
+        synchronized(linkLock) { if (context.isActive) _link.value = state }
     }
 
     /**
@@ -152,7 +164,7 @@ class PrinterConnection(
     private suspend fun superviseLoop() {
         var attempt = 0
         while (coroutineContext.isActive) {
-            _link.value = LinkState.Connecting(attempt)
+            setLink(LinkState.Connecting(attempt))
             var reason: String
             try {
                 val s = runInterruptible {
@@ -169,7 +181,7 @@ class PrinterConnection(
                     try {
                         s.subscribe(reportTopic)
                         requestFullStatus()
-                        _link.value = LinkState.Online(clock())
+                        setLink(LinkState.Online(clock()))
                         runInterruptible { readLoop(s) { attempt = 0 } }
                     } finally {
                         session = null
@@ -177,7 +189,7 @@ class PrinterConnection(
                 }
                 reason = "Connection ended"
             } catch (e: MqttAuthException) {
-                _link.value = LinkState.AuthFailed(e.message ?: "Access code rejected")
+                setLink(LinkState.AuthFailed(e.message ?: "Access code rejected"))
                 kick.receive() // wait for reconnectNow(), e.g. after the user fixes the code
                 attempt = 0
                 continue
@@ -186,7 +198,7 @@ class PrinterConnection(
             }
 
             val delayMs = backoff(attempt++)
-            _link.value = LinkState.Waiting(reason, clock() + delayMs, attempt)
+            setLink(LinkState.Waiting(reason, clock() + delayMs, attempt))
             if (withTimeoutOrNull(delayMs) { kick.receive() } != null) attempt = 0
         }
     }

@@ -168,11 +168,15 @@ fun FeatureLegend(features: Collection<Feature>, modifier: Modifier = Modifier, 
     }
 }
 
-/** Layer scrubber: slider with −/+ steps and a Live chip that snaps back to the printing layer. */
+/**
+ * Layer scrubber: slider with −/+ steps and, while something prints, a Live chip that snaps back
+ * to the printing layer. [printingLayer] is the printer's layer: 0 while it warms up, null when
+ * nothing is printing, as for a past print.
+ */
 @Composable
 fun LayerScrubber(
     layer: Int,
-    liveLayer: Int,
+    printingLayer: Int?,
     total: Int,
     following: Boolean,
     onLayer: (Int) -> Unit,
@@ -196,25 +200,23 @@ fun LayerScrubber(
             StepButton("+", "Next layer") { onLayer((layer + 1).coerceAtMost(total)) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val where = when {
-                layer == liveLayer -> "now printing"
-                layer < liveLayer -> "printed"
-                else -> "to print"
-            }
             Text(
-                "Layer $layer" + (z?.let { " · z %.1f".format(it) } ?: "") + " · $where",
+                "Layer $layer" + (z?.let { " · z %.1f".format(it) } ?: "") +
+                    (layerProgress(layer, printingLayer)?.let { " · $it" } ?: ""),
                 style = t.mono, color = Palette.text, modifier = Modifier.weight(1f),
             )
-            val chipColor = if (following) Palette.amberText else Palette.muted
-            Row(
-                Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(999.dp))
-                    .background(if (following) Palette.amberSoft else Palette.cardRaised)
-                    .clickable(role = Role.Button, onClickLabel = "Follow the printing layer", onClick = onLive)
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(if (following) Palette.amber else Palette.faint))
-                Text("Live", style = t.caption, color = chipColor)
+            if (printingLayer != null) {
+                val chipColor = if (following) Palette.amberText else Palette.muted
+                Row(
+                    Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(999.dp))
+                        .background(if (following) Palette.amberSoft else Palette.cardRaised)
+                        .clickable(role = Role.Button, onClickLabel = "Follow the printing layer", onClick = onLive)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(if (following) Palette.amber else Palette.faint))
+                    Text("Live", style = t.caption, color = chipColor)
+                }
             }
         }
     }

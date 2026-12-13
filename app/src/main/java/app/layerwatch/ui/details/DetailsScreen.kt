@@ -217,6 +217,8 @@ private fun BuildPanel(state: DetailsState, job: JobFile, images: JobImages, mod
     var mode by rememberSaveable { mutableStateOf("3D build") }
     var pinned by rememberSaveable { mutableStateOf<Int?>(null) } // null = follow live
     val total = model?.layers?.size ?: 0
+    val printing = printingLayer(state.status?.jobState, state.status?.layer)
+    // Unmoved, the scrubber shows the printing layer, or where an ended print stopped; a past print's top.
     val live = (if (state.status == null) total else state.currentLayer).coerceIn(1, total.coerceAtLeast(1))
     val layer = (pinned ?: live).coerceIn(1, total.coerceAtLeast(1))
     val skipped = state.skip?.skipped.orEmpty()
@@ -242,7 +244,7 @@ private fun BuildPanel(state: DetailsState, job: JobFile, images: JobImages, mod
                 FeatureLegend(drawing?.byFeature?.keys.orEmpty(), skipped = drawing?.skipped != null)
             } else BuildLegend(layer, skipped.isNotEmpty())
             LayerScrubber(
-                layer = layer, liveLayer = live, total = total, following = pinned == null,
+                layer = layer, printingLayer = printing, total = total, following = pinned == null,
                 onLayer = { pinned = it.takeIf { l -> l != live } }, onLive = { pinned = null },
                 z = model.layer(layer)?.z,
             )

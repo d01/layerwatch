@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -63,8 +64,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val h = host.trim()
         val code = accessCode.trim()
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
+            val config = try {
+                withContext(Dispatchers.IO) {
                     _setup.value = SetupState.Checking("Verifying printer certificate…")
                     val serial = tls.probeSerial(h)
                     _setup.value = SetupState.Checking("Checking access code…")
@@ -74,14 +75,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     ).close()
                     PrinterConfig(h, serial, code)
                 }
+            } catch (e: IOException) {
+                _setup.value = SetupState.Failed(explain(e, h))
+                return@launch
             }
-            result
-                .onSuccess {
-                    store.save(it)
-                    editing.value = false
-                    _setup.value = SetupState.Idle
-                }
-                .onFailure { _setup.value = SetupState.Failed(explain(it, h)) }
+            store.save(config)
+            editing.value = false
+            _setup.value = SetupState.Idle
         }
     }
 
@@ -111,13 +111,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun explain(e: Throwable, host: String): String = when (e) {
+    private fun explain(e: IOException, host: String): String = when (e) {
         is MqttAuthException -> "The printer rejected that access code. Check it in the printer's network settings, and that LAN Only Mode and Developer Mode are on."
         is UnknownHostException -> "Couldn't find $host."
         is ConnectException, is SocketTimeoutException ->
             "Couldn't reach $host. Check the address, and that the phone is on your network or VPN."
-        is SSLException, is java.security.cert.CertificateException ->
-            "$host didn't present a Bambu printer certificate."
+        is SSLException -> "$host didn't present a Bambu printer certificate."
         else -> "Couldn't connect to $host: ${e.message ?: e.javaClass.simpleName}"
     }
 }

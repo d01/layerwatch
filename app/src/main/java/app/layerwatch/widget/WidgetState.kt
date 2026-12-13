@@ -110,7 +110,7 @@ object WidgetStore {
         File(dir(context), "widget.jpg").takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
 
     private suspend fun refresh(context: Context) {
-        runCatching { PrinterWidget().updateAll(context) }.onFailure { Log.w(TAG, "widget update failed: $it") }
+        PrinterWidget().updateAll(context)
     }
 
     private inline fun atomicWrite(target: File, write: (File) -> Unit) {

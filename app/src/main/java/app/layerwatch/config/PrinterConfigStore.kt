@@ -4,12 +4,14 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -42,8 +44,14 @@ class PrinterConfigStore(private val context: Context) {
         val host = prefs[HOST] ?: return@map null
         val serial = prefs[SERIAL] ?: return@map null
         val sealed = prefs[ACCESS_CODE] ?: return@map null
-        // A key wiped by the OS (e.g. after a backup restore) means re-running setup.
-        val code = runCatching { decrypt(sealed) }.getOrNull() ?: return@map null
+        val code = try {
+            decrypt(sealed)
+        } catch (e: AEADBadTagException) {
+            // Sealed with a key the Keystore no longer has (e.g. after a backup restore, the
+            // OS wipes it and key() makes a new one): setup has to be run again.
+            Log.w(TAG, "stored access code can't be decrypted with this device's key; setup needed", e)
+            return@map null
+        }
         PrinterConfig(host, serial, code)
     }
 
@@ -92,6 +100,7 @@ class PrinterConfigStore(private val context: Context) {
     }
 
     private companion object {
+        const val TAG = "layerwatch.config"
         const val KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "layerwatch.printer-config"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

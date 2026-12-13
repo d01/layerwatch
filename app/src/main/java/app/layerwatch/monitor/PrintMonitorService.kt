@@ -1,5 +1,6 @@
 package app.layerwatch.monitor
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -262,11 +263,16 @@ class PrintMonitorService : Service() {
         private const val WIDGET_FRAME_MS = 10 * 60_000L
         private const val CHANGE_WARN_MIN = 2
 
-        /** Only legal while the app is visible, which is the only time it's called. */
+        /**
+         * Only legal while the app is visible, which is the only time it's called; it may
+         * have just gone to the background, and then the next visit starts it.
+         */
         fun start(context: Context) {
-            runCatching {
+            try {
                 context.startForegroundService(Intent(context, PrintMonitorService::class.java))
-            }.onFailure { Log.w(TAG, "couldn't start monitor: $it") }
+            } catch (e: ForegroundServiceStartNotAllowedException) {
+                Log.w(TAG, "couldn't start monitor: app not visible", e)
+            }
         }
 
         fun stop(context: Context) = context.stopService(Intent(context, PrintMonitorService::class.java))

@@ -8,6 +8,7 @@ import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
@@ -55,7 +56,7 @@ class PrinterTls(context: Context) {
             it.connect(InetSocketAddress(host, port), timeoutMs)
             it.startHandshake()
         }
-        return checkNotNull(trust.seenSerial) { "Printer certificate has no CN" }
+        return trust.seenSerial ?: throw SSLPeerUnverifiedException("Printer certificate has no CN")
     }
 
     private fun sslContext(trust: X509TrustManager): SSLContext =

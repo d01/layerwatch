@@ -9,6 +9,7 @@ import app.layerwatch.protocol.ftps.FtpsClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 
 /**
  * Debug builds only: checks the printer's FTPS storage over the app's pinned TLS, on the
@@ -26,20 +27,25 @@ class DebugFtpsReceiver : BroadcastReceiver() {
         // mid-transfer when nothing else of the app is running.
         val pending = goAsync()
         app.appScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 FtpsClient.connect(
                     app.tls.socketFactory(cfg.serial), cfg.host, "bblp", cfg.accessCode,
                     trace = { Log.i(TAG, it) },
                 ).use { ftp ->
                     val jobs = ftp.list("/").filter { it.name.endsWith(".gcode.3mf") }
                     Log.i(TAG, "listed ${jobs.size} job files")
-                    val smallest = jobs.minBy { it.size }
-                    val n = ftp.retrieve("/${smallest.name}", ByteArrayOutputStream())
-                    Log.i(TAG, "downloaded ${smallest.name}: $n of ${smallest.size} bytes")
+                    val smallest = jobs.minByOrNull { it.size }
+                    if (smallest != null) {
+                        val n = ftp.retrieve("/${smallest.name}", ByteArrayOutputStream())
+                        Log.i(TAG, "downloaded ${smallest.name}: $n of ${smallest.size} bytes")
+                    }
                     Log.i(TAG, "timelapse files: ${ftp.list("/timelapse").size}")
                 }
-            }.onFailure { Log.e(TAG, "FTPS check failed", it) }
-            pending.finish()
+            } catch (e: IOException) {
+                Log.e(TAG, "FTPS check failed", e)
+            } finally {
+                pending.finish()
+            }
         }
     }
 

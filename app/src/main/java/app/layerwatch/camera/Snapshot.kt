@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
@@ -77,9 +79,18 @@ object Snapshot {
                     inFlight = future
                     cont.invokeOnCancellation { future.cancel(true) }
                     future.addListener({
-                        val frame = runCatching { future.get() }
-                            .onFailure { Log.w(TAG, "snapshot failed: $it") }
-                            .getOrNull()
+                        // Extraction fails on the stream's terms (network, the stream ended or
+                        // was taken over), reported by Media3 as the cause; the alert goes
+                        // out without a picture rather than not at all.
+                        val frame = try {
+                            future.get()
+                        } catch (e: ExecutionException) {
+                            Log.w(TAG, "snapshot failed", e.cause)
+                            null
+                        } catch (e: CancellationException) {
+                            Log.i(TAG, "snapshot cancelled: a viewer opened the camera")
+                            null
+                        }
                         if (cont.isActive) cont.resume(frame?.bitmap)
                     }, Executor(Runnable::run))
                 }

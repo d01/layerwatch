@@ -130,7 +130,7 @@ class FtpsClient private constructor(
     private fun command(cmd: String, vararg ok: Int): String {
         send(cmd)
         val (code, text) = reply()
-        if (ok.isNotEmpty() && code !in ok) throw FtpsException(code, "$cmd -> $code $text")
+        if (ok.isNotEmpty() && code !in ok) throw FtpsException(code, "${redact(cmd)} -> $code $text")
         return text
     }
 
@@ -199,6 +199,12 @@ class FtpsClient private constructor(
                 client
             }
         }
+
+        /**
+         * [cmd] fit for messages, which end up in logs and on screen: PASS carries the
+         * printer's access code.
+         */
+        internal fun redact(cmd: String): String = if (cmd.startsWith("PASS ", ignoreCase = true)) "PASS ****" else cmd
 
         /** Parses a Unix-style `ls -l` line; null for anything else. */
         internal fun parseListLine(line: String): RemoteFile? {

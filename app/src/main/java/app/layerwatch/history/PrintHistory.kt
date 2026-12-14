@@ -28,6 +28,7 @@ data class PrintRecord(
     val jobName: String?,
     /** When Layerwatch first saw it running — the print may have started earlier. */
     val firstSeenAtMs: Long,
+    /** When its end was seen; null while it runs, or if nothing saw it end (see [endUnseen]). */
     val endedAtMs: Long?,
     val outcome: Outcome,
     val printError: String?,
@@ -38,7 +39,14 @@ data class PrintRecord(
     val timelapse: String? = null,
     /** A simulated print of the demo printer, removed when the user leaves the demo. */
     val demo: Boolean = false,
+    /** When the monitor last saw it running; up to [PrintHistory.SEEN_EVERY_MS] behind while it follows. */
+    val lastSeenAtMs: Long? = null,
+    /** Closed by [PrintHistory.reconcile], nothing having seen it end; the monitor's finish can still correct it. */
+    val reconciled: Boolean = false,
 ) {
+    /** Over, but nothing saw it end: it ended at some time after [lastSeenAtMs]. */
+    val endUnseen get() = outcome != Outcome.InProgress && endedAtMs == null
+
     internal fun toJson() = buildJsonObject {
         put("key", key)
         jobName?.let { put("job", it) }
@@ -50,6 +58,8 @@ data class PrintRecord(
         snapshotFile?.let { put("snapshot", it) }
         timelapse?.let { put("timelapse", it) }
         if (demo) put("demo", true)
+        lastSeenAtMs?.let { put("lastSeen", it) }
+        if (reconciled) put("reconciled", true)
     }
 
     companion object {
@@ -67,6 +77,8 @@ data class PrintRecord(
                 snapshotFile = str("snapshot"),
                 timelapse = str("timelapse"),
                 demo = str("demo") == "true",
+                lastSeenAtMs = long("lastSeen"),
+                reconciled = str("reconciled") == "true",
             )
         }
     }
@@ -86,11 +98,30 @@ class PrintHistory(private val dir: File) {
     /** Start (or resume) the record for a print seen running. Idempotent per key. */
     suspend fun begin(key: String, jobName: String?, totalLayers: Int?, nowMs: Long, demo: Boolean = false) = edit { list ->
         if (list.any { it.key == key }) list
-        else listOf(PrintRecord(key, jobName, nowMs, null, Outcome.InProgress, null, totalLayers, null, demo = demo)) + list
+        else listOf(PrintRecord(key, jobName, nowMs, null, Outcome.InProgress, null, totalLayers, null, demo = demo, lastSeenAtMs = nowMs)) + list
     }
 
+    /** Notes that [key]'s print was seen running at [nowMs]. Saved at most every [SEEN_EVERY_MS]. */
+    suspend fun seen(key: String, nowMs: Long) {
+        val r = _records.value.firstOrNull { it.key == key && it.outcome == Outcome.InProgress } ?: return
+        if (r.lastSeenAtMs != null && nowMs - r.lastSeenAtMs < SEEN_EVERY_MS) return
+        edit { list -> list.map { if (it.key == key && it.outcome == Outcome.InProgress) it.copy(lastSeenAtMs = nowMs) else it } }
+    }
+
+    /**
+     * Closes [key]'s record as the monitor saw it end, correcting a [reconcile] that got there
+     * first; a record already finished stays as it is. If the print hadn't been seen for over
+     * [SEEN_GAP_MS] (the printer was out of reach), it ended at some unknown time since then,
+     * so no end time is recorded.
+     */
     suspend fun finish(key: String, outcome: Outcome, printError: String?, nowMs: Long) = edit { list ->
-        list.map { if (it.key == key && it.outcome == Outcome.InProgress) it.copy(outcome = outcome, printError = printError, endedAtMs = nowMs) else it }
+        list.map { r ->
+            if (r.key != key || !(r.outcome == Outcome.InProgress || r.reconciled)) r
+            else r.copy(
+                outcome = outcome, printError = printError, reconciled = false,
+                endedAtMs = nowMs.takeIf { r.lastSeenAtMs == null || it - r.lastSeenAtMs <= SEEN_GAP_MS },
+            )
+        }
     }
 
     suspend fun attachSnapshot(key: String, bitmap: Bitmap) {
@@ -109,13 +140,17 @@ class PrintHistory(private val dir: File) {
      * Closes records left "in progress" whose print is no longer running, e.g. because the
      * monitor wasn't alive when it ended. [activeKey] is the job the printer is running now
      * (null if none); [reportedKey]/[reportedOutcome] what it says about its last job.
+     *
+     * No end time: this can run weeks after the print ended, the first time the app hears
+     * from the printer again. The record keeps when it was last seen running.
      */
-    suspend fun reconcile(activeKey: String?, reportedKey: String?, reportedOutcome: Outcome?, nowMs: Long) = edit { list ->
+    suspend fun reconcile(activeKey: String?, reportedKey: String?, reportedOutcome: Outcome?) = edit { list ->
         list.map { r ->
             if (r.outcome != Outcome.InProgress || r.key == activeKey) r
             else r.copy(
                 outcome = if (r.key == reportedKey && reportedOutcome != null) reportedOutcome else Outcome.Unknown,
-                endedAtMs = nowMs,
+                endedAtMs = null,
+                reconciled = true,
             )
         }
     }
@@ -159,6 +194,10 @@ class PrintHistory(private val dir: File) {
 
     companion object {
         const val MAX_RECORDS = 200
+        /** How often a running print's last-seen time is saved. */
+        const val SEEN_EVERY_MS = 60_000L
+        /** Unseen for longer than this, a print's end can't be dated by when it was seen over. */
+        const val SEEN_GAP_MS = 3 * SEEN_EVERY_MS
         private const val TAG = "layerwatch.history"
 
         /**

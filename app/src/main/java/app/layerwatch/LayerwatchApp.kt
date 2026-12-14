@@ -55,7 +55,7 @@ class LayerwatchApp : Application() {
         appScope.launch {
             runs.current.collect { run ->
                 if (run == null) return@collect
-                history.reconcile(activeKey = run.id.takeIf { run.isActive }, reportedKey = run.id, reportedOutcome = run.end, nowMs = System.currentTimeMillis())
+                history.reconcile(activeKey = run.id.takeIf { run.isActive }, reportedKey = run.id, reportedOutcome = run.end)
             }
         }
         // Mirror printer state to the home-screen widget whenever reports flow (app open

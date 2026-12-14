@@ -65,7 +65,6 @@ import app.layerwatch.ui.components.DetailsLink
 import app.layerwatch.ui.details.ArchivedDetailsScreen
 import app.layerwatch.ui.components.ControlButton
 import app.layerwatch.ui.components.ControlStyle
-import app.layerwatch.ui.components.Format
 import app.layerwatch.ui.components.Glyph
 import app.layerwatch.ui.components.Panel
 import app.layerwatch.ui.theme.LocalBambuType
@@ -257,9 +256,7 @@ private fun VideoPlayer(file: File) {
     )
 }
 
-private fun summaryRows(r: PrintRecord): List<Pair<String, String>> = listOfNotNull(
-    "Followed" to Format.clockTime(r.firstSeenAtMs) + " – " + (r.endedAtMs?.let(Format::clockTime) ?: "…"),
-    r.endedAtMs?.let { "Duration followed" to Format.duration(((it - r.firstSeenAtMs) / 60_000).toInt()) },
+private fun summaryRows(r: PrintRecord): List<Pair<String, String>> = followedRows(r) + listOfNotNull(
     r.totalLayers?.let { "Layers" to "$it" },
     r.printError?.let { "Print error" to it },
 )

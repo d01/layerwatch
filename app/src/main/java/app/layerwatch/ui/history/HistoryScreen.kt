@@ -40,7 +40,6 @@ import app.layerwatch.R
 import app.layerwatch.history.Outcome
 import app.layerwatch.history.PrintHistory
 import app.layerwatch.history.PrintRecord
-import app.layerwatch.ui.components.Format
 import app.layerwatch.ui.components.Glyph
 import app.layerwatch.ui.theme.LocalBambuType
 import app.layerwatch.ui.theme.Palette
@@ -121,7 +120,7 @@ private fun HistoryRow(r: PrintRecord, history: PrintHistory) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(r.jobName ?: "Untitled print", style = t.section, color = Palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                listOfNotNull(dateTime(r.firstSeenAtMs), r.endedAtMs?.let { "followed ${Format.duration(((it - r.firstSeenAtMs) / 60_000).toInt())}" })
+                listOfNotNull(dateTime(r.firstSeenAtMs), followedSummary(r))
                     .joinToString(" · "),
                 style = t.caption, color = Palette.muted, maxLines = 1,
             )

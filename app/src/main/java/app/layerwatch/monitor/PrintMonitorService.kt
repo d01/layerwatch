@@ -115,6 +115,8 @@ class PrintMonitorService : Service() {
                     }
                 }
             }
+            // When it was last seen running is what dates its end if the end itself goes unseen.
+            if (s.jobState.isActive) key?.let { history.seen(it, System.currentTimeMillis()) }
             detector.update(s).forEach { e ->
                 Log.i(TAG, "event: $e")
                 val recordKey = key

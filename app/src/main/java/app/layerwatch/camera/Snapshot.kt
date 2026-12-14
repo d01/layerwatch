@@ -24,19 +24,36 @@ import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 /**
- * Grabs one frame from the chamber camera, for attaching to alerts while no player is on
- * screen. Uses the same pinned-TLS RTSP source as [PrinterCamera]. Returns null rather
- * than throwing: a missing picture must never hold up or break an alert.
+ * Grabs one frame from the chamber camera, for alerts, history and the widget. With no player
+ * on screen it opens the camera itself, over the same pinned-TLS RTSP source as
+ * [PrinterCamera]; with one on screen it takes the frame that player is showing. Returns null
+ * rather than throwing: a missing picture must never hold up or break an alert.
  */
 object Snapshot {
     private const val TAG = "layerwatch.snapshot"
 
     /**
      * Number of on-screen camera players. The printer's camera serves a second client
-     * badly: a snapshot taken while the dashboard plays froze the live view. So grabs are
-     * skipped while anyone is watching (they're looking at the camera anyway).
+     * badly: a snapshot taken while the dashboard plays froze the live view. So while anyone
+     * is watching, frames come from the players on screen ([FrameSource]) instead.
      */
     private val viewers = java.util.concurrent.atomic.AtomicInteger()
+
+    /** An on-screen camera's current frame; null if it has none to give (still connecting, say). */
+    fun interface FrameSource {
+        suspend fun frame(): Bitmap?
+    }
+
+    private val sources = java.util.concurrent.CopyOnWriteArrayList<FrameSource>()
+
+    /** Offer [source]'s frames while its player is on screen; [removeSource] when it goes. */
+    fun addSource(source: FrameSource) {
+        sources += source
+    }
+
+    fun removeSource(source: FrameSource) {
+        sources -= source
+    }
 
     /** A grab in progress; cancelled the moment a viewer opens the camera. */
     @Volatile private var inFlight: java.util.concurrent.Future<*>? = null
@@ -50,7 +67,7 @@ object Snapshot {
         viewers.decrementAndGet()
     }
 
-    /** Whether a camera player is on screen, so [grab] would skip. */
+    /** Whether a camera player is on screen, so [grab] takes its frame rather than opening the camera. */
     val cameraOnScreen: Boolean get() = viewers.get() > 0
 
     @OptIn(UnstableApi::class)
@@ -58,8 +75,9 @@ object Snapshot {
         // The demo has no camera; its "snapshot" is the job's render.
         if (config.isDemo) return android.graphics.BitmapFactory.decodeResource(context.resources, app.layerwatch.R.drawable.demo_camera)
         if (viewers.get() > 0) {
-            Log.i(TAG, "skipped: camera is on screen")
-            return null
+            val frame = withTimeoutOrNull(timeoutMs) { sources.firstNotNullOfOrNull { it.frame() } }
+            Log.i(TAG, if (frame != null) "took the frame on screen" else "skipped: the camera on screen has no frame yet")
+            return frame
         }
         val liveview = (context.applicationContext as LayerwatchApp).printer.status.value?.liveview
         if (cameraKind(PrinterModel.fromSerial(config.serial), liveview) == PrinterModel.CameraKind.Jpeg) {

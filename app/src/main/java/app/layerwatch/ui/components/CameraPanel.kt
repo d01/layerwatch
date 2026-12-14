@@ -43,6 +43,10 @@ import app.layerwatch.protocol.cameraKind
 import app.layerwatch.protocol.PrinterModel
 import app.layerwatch.protocol.Liveview
 import app.layerwatch.camera.Snapshot
+import app.layerwatch.camera.copyShownFrame
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 import app.layerwatch.camera.JpegCameraFeed
 import app.layerwatch.config.PrinterConfig
 import app.layerwatch.printer.PrinterTls
@@ -82,10 +86,21 @@ fun CameraPanel(
     val camera = remember(config) { PrinterCamera(context.applicationContext, tls, config) }
     val state by camera.state.collectAsStateWithLifecycle()
     var player by remember { mutableStateOf<Player?>(null) }
+    val view = remember { AtomicReference<PlayerView?>() }
 
     LifecycleStartEffect(camera) {
         player = camera.start()
+        // Alerts and the widget take their picture from here while this plays (see Snapshot).
+        val frames = Snapshot.FrameSource {
+            withContext(Dispatchers.Main) {
+                val v = view.get()
+                val p = camera.player
+                if (v != null && p != null && camera.state.value.status == CameraState.Status.Playing) copyShownFrame(v, p) else null
+            }
+        }
+        Snapshot.addSource(frames)
         onStopOrDispose {
+            Snapshot.removeSource(frames)
             player = null
             camera.stop()
         }
@@ -102,10 +117,13 @@ fun CameraPanel(
                     resizeMode = if (crop) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                     setKeepContentOnPlayerReset(true)
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
-                }
+                }.also(view::set)
             },
             update = { it.player = player },
-            onRelease = { it.player = null },
+            onRelease = {
+                it.player = null
+                view.compareAndSet(it, null)
+            },
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -167,8 +185,12 @@ private fun JpegCameraPanel(
     val frame by feed.frame.collectAsStateWithLifecycle()
     LifecycleStartEffect(feed) {
         Snapshot.viewerStarted()
+        // The still on screen is the picture: alerts and the widget take it from here (see Snapshot).
+        val frames = Snapshot.FrameSource { feed.frame.value?.takeIf { feed.state.value.status == CameraState.Status.Playing } }
+        Snapshot.addSource(frames)
         feed.start()
         onStopOrDispose {
+            Snapshot.removeSource(frames)
             feed.stop()
             Snapshot.viewerStopped()
         }

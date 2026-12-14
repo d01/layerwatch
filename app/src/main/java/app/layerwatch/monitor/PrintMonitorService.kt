@@ -240,19 +240,22 @@ class PrintMonitorService : Service() {
     /**
      * A fresh chamber frame for the home-screen widget every [WIDGET_FRAME_MS] (~0.5 MB each).
      * The widget hides frames from other prints, so a new print has none until this grabs
-     * one: while it can't (offline, the camera on screen, the run not yet named) it looks
-     * again every [WIDGET_RECHECK_MS] rather than waiting out the whole interval.
+     * one: while it can't (offline, the run not yet named, the camera on screen still
+     * connecting) it looks again every [WIDGET_RECHECK_MS] rather than waiting out the whole
+     * interval. A grab that fails on its own (the printer's camera unreachable) waits it out.
      */
     private suspend fun refreshWidgetFrame() {
         while (true) {
             val cfg = repo.config.value
             val run = app.runs.current.value?.takeIf { it.isActive }
-            if (cfg == null || run == null || repo.link.value !is LinkState.Online || Snapshot.cameraOnScreen) {
+            if (cfg == null || run == null || repo.link.value !is LinkState.Online) {
                 delay(WIDGET_RECHECK_MS)
                 continue
             }
-            Snapshot.grab(this, app.tls, cfg)?.let { WidgetStore.pushFrame(this, it, run.id) }
-            delay(WIDGET_FRAME_MS)
+            val fromScreen = Snapshot.cameraOnScreen
+            val frame = Snapshot.grab(this, app.tls, cfg)
+            if (frame != null) WidgetStore.pushFrame(this, frame, run.id)
+            delay(if (frame == null && fromScreen) WIDGET_RECHECK_MS else WIDGET_FRAME_MS)
         }
     }
 
